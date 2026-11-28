@@ -94,7 +94,7 @@ describe("taking down a list others made copies of", () => {
     const asked: string[] = [];
     const deleted = await discardCopiesIn(["M"], "L", {
       getFiles: async () => [
-        ["L-p1", "w200/L-p1", "w400/L-p1", "w200/own", "gone"].map((name) => ({
+        ["L-p1", "w200/L-p1", "w400/L-p1", "w1200/L-p1", "w200/own", "gone"].map((name) => ({
           name: `published/M/${name}`,
           delete: async () => {
             if (name === "gone") throw new Error("not there");
@@ -103,8 +103,8 @@ describe("taking down a list others made copies of", () => {
         })),
       ],
     });
-    assert.deepEqual(asked.sort(), ["L-p1", "w200/L-p1", "w400/L-p1"]);
-    assert.deepEqual(deleted.sort(), ["published/M/L-p1", "published/M/w200/L-p1", "published/M/w400/L-p1"]);
+    assert.deepEqual(asked.sort(), ["L-p1", "w1200/L-p1", "w200/L-p1", "w400/L-p1"]);
+    assert.deepEqual(deleted.sort(), ["published/M/L-p1", "published/M/w1200/L-p1", "published/M/w200/L-p1", "published/M/w400/L-p1"]);
   });
 
   it("reads where a copy's own files came from off their names", () => {

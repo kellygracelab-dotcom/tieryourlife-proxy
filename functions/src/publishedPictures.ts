@@ -412,7 +412,8 @@ export interface FolderLister {
 
 /**
  * A file's own name in its list's folder, whatever folder inside it holds it: the site keeps its smaller
- * copies of a picture as `w200/{name}` and `w400/{name}` beside it (Web, 28.11.2026), and they go
+ * copies of a picture as `w200/{name}`, `w400/{name}`, `w800/{name}` and `w1200/{name}` beside it (Web,
+ * 28-29.11.2026), and they go
  * wherever the picture goes.
  */
 export function pictureNameOf(nameInFolder: string): string {
