@@ -58,6 +58,28 @@ export function warmPathsOf(urls: readonly (string | null | undefined)[]): strin
   return [...new Set(paths)];
 }
 
+/** What a list shows that has a copy to make: its cards' pictures and its collage cells. */
+export interface WarmShown {
+  items: readonly { imageUrl?: string | null }[];
+  previewImages: readonly string[];
+}
+
+/**
+ * The job for a list that went from [before] to [after]: the `published/` pictures [after] shows and
+ * [before] did not. A copy made later than the publication (a slow catalogue's, one found again at a
+ * new address, the house backfill's) is such a picture (28.11.2026).
+ */
+export function warmJobBetween(listId: string, revision: number | string, before: WarmShown, after: WarmShown): PictureWarmJob {
+  const cardsBefore = new Set(warmPathsOf(before.items.map((item) => item.imageUrl)));
+  const previewsBefore = new Set(warmPathsOf(before.previewImages));
+  return {
+    listId,
+    revision,
+    cards: warmPathsOf(after.items.map((item) => item.imageUrl)).filter((path) => !cardsBefore.has(path)),
+    previews: warmPathsOf(after.previewImages).filter((path) => !previewsBefore.has(path)),
+  };
+}
+
 /** One job per list and revision: the same revision queued twice is one job. */
 export function pictureWarmJobId(listId: string, revision: number | string): string {
   return `${listId}_${revision}`;
