@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DocumentReference } from "firebase-admin/firestore";
-import { handlePictureWarm, pictureWarmJobId, queuePictureWarm, WARM_AT_ONCE, WARM_MOST, WARM_USER_AGENT, warmAddresses, warmPathsOf, warmPictures, type WarmOutcome } from "../src/pictureWarm";
+import { handlePictureWarm, pictureWarmJobId, queuePictureWarm, WARM_AT_ONCE, WARM_MOST, WARM_USER_AGENT, warmAddresses, warmJobBetween, warmPathsOf, warmPictures, type WarmOutcome } from "../src/pictureWarm";
 
 const storage = (path: string) => `https://firebasestorage.googleapis.com/v0/b/tieryourlife.firebasestorage.app/o/${encodeURIComponent(path)}?alt=media`;
 const COLLAGE = "https://tieryourlife.com/img/collage/L.webp?v=123";
@@ -137,5 +137,18 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     assert.equal(warmed, 0);
     assert.ok(state.deleted);
     assert.match(lines[0], /"collage":false,"asked":0/);
+  });
+});
+
+describe("a copy made after the publication (28.11.2026)", () => {
+  it("is warmed: the published pictures a list shows now and did not before, cards and collage cells", () => {
+    const before = { items: [{ imageUrl: storage("published/L/a") }, { imageUrl: "https://covers.openlibrary.org/b/id/1-L.jpg" }, { imageUrl: null }], previewImages: [storage("published/L/a"), "https://covers.openlibrary.org/b/id/1-L.jpg"] };
+    const after = { items: [{ imageUrl: storage("published/L/a") }, { imageUrl: storage("published/L/w-ol1") }, { imageUrl: null }], previewImages: [storage("published/L/a"), storage("published/L/w-ol1")] };
+    assert.deepEqual(warmJobBetween("L", 7, before, after), { listId: "L", revision: 7, cards: ["published/L/w-ol1"], previews: ["published/L/w-ol1"] });
+  });
+
+  it("asks for nothing when nothing new is shown", () => {
+    const same = { items: [{ imageUrl: storage("published/L/a") }], previewImages: [storage("published/L/a")] };
+    assert.deepEqual(warmJobBetween("L", "backfill-1", same, same), { listId: "L", revision: "backfill-1", cards: [], previews: [] });
   });
 });

@@ -48,6 +48,7 @@ import { COPY_SOURCES, copySwitches, type CopySwitches } from "../src/pictureCop
 import { copyToShared, fitsWithCopies } from "../src/boardPictures";
 import { pictureFields, shownPictures, stillToCopy } from "../src/pictureCopyUpkeep";
 import { EDITORIAL_UID } from "../src/editorial";
+import { queuePictureWarm, warmJobBetween, type PictureWarmJob } from "../src/pictureWarm";
 import { realOutsideTools } from "../src/outsidePictures";
 import { HOUSE_FILL_JOBS } from "../src/houseFill";
 import { catalogueIdOf, catalogueSourceOf, type PictureAttribution } from "../src/pictureAttribution";
@@ -200,6 +201,7 @@ async function main(): Promise<number> {
   console.log(`House fill searches name the catalogue id of ${ids.size} addresses.`);
 
   const updates: GuardedUpdate[] = [];
+  const warmJobs: PictureWarmJob[] = [];
   const saved: Record<string, Record<string, unknown>> = {};
   const samples = new Samples(40);
   const totals = { cards: 0, attributed: 0, withId: 0, wanted: 0, copied: 0 };
@@ -237,6 +239,8 @@ async function main(): Promise<number> {
     if (Object.keys(fields).length === 0) continue;
     saved[doc.ref.path] = old;
     updates.push({ ref: doc.ref, fields, readAt: doc.updateTime, revise: true });
+    const job = warmJobBetween(doc.id, `backfill-${Date.now()}`, list, after);
+    if (job.cards.length > 0 || job.previews.length > 0) warmJobs.push(job);
   }
   console.log(`publishedLists: ${docs.length} lists, ${totals.cards} cards, ${totals.attributed} attributed, ${totals.withId} with a catalogue id (${[...bySource].map(([source, n]) => `${source} ${n}, ${idsBySource.get(source) ?? 0} with id`).join("; ")}), ${totals.wanted} pictures we may copy (${bySourceText(wantedBySource)})${dryRun ? "" : `, ${totals.copied} copied`}.`);
   samples.lines.forEach((line) => console.log(`  ${line}`));
@@ -309,6 +313,9 @@ async function main(): Promise<number> {
   }
   const { written, leftAlone } = await writeGuarded(db, updates, (line) => console.log(line));
   console.log(`Done: ${written} lists written, ${leftAlone} left alone (changed since they were read). Run it again to pick those up.`);
+  // The site makes its smaller copies of the new copies now, not on their first view (src/pictureWarm.ts).
+  for (const job of warmJobs) await queuePictureWarm(job);
+  if (warmJobs.length > 0) console.log(`Warm-up queued for ${warmJobs.length} lists.`);
   return 0;
 }
 

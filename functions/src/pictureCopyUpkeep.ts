@@ -23,7 +23,7 @@ import { getStorage } from "firebase-admin/storage";
 import { SHARED_COPIES, copyToShared, fitsWithCopies } from "./boardPictures";
 import { probeVerdict } from "./catalogueRefresh";
 import { catalogueCopyTools, copyCataloguePictures, coverCopiesWanted, withCatalogueCopies } from "./cataloguePictures";
-import { nextRevision } from "./listRevision";
+import { nextRevision, revisionOf } from "./listRevision";
 import { copyMetaFor, realOutsideTools, type OutsideTools } from "./outsidePictures";
 import { writeAlarm } from "./pictureAlarms";
 import {
@@ -38,6 +38,7 @@ import {
 import { COPY_LIMITS, copySwitches, wantsCopy, type CopySwitches } from "./pictureCopies";
 import { storageMediaUrl } from "./publicMedia";
 import { namedPaths, retiredAtOf, retiredToRemove } from "./publishedPictures";
+import { queuePictureWarm, warmJobBetween, type PictureWarmJob } from "./pictureWarm";
 
 /** What a copy's file says of itself; absent fields for a file copied before files said so. */
 export interface CopyMeta {
@@ -243,10 +244,18 @@ export function copyFolderOf(ref: DocumentReference): string {
  * transaction of its own: a list's revision moves; a board's never does (nor
  * its fingerprint), and a board that would not fit with the change, or that
  * was thrown away, is left as it is. Nothing is written when nothing changes.
+ * A list that now shows copies it did not has the site make its smaller ones
+ * (src/pictureWarm.ts), as a publication does: a copy made later is warmed too.
  */
-export async function rewritePictures(ref: DocumentReference, change: (pictures: ShownPictures) => ShownPictures | null): Promise<boolean> {
+export async function rewritePictures(
+  ref: DocumentReference,
+  change: (pictures: ShownPictures) => ShownPictures | null,
+  warm: (job: PictureWarmJob) => Promise<void> = queuePictureWarm,
+): Promise<boolean> {
   const kind = pictureDocOf(ref);
-  return getFirestore().runTransaction(async (transaction) => {
+  let job: PictureWarmJob | null = null;
+  const written = await getFirestore().runTransaction(async (transaction) => {
+    job = null;
     const fresh = await transaction.get(ref);
     if (!fresh.exists || (kind === "board" && fresh.get("deleted") === true)) return false;
     const before = shownPictures(fresh.data(), kind);
@@ -256,8 +265,12 @@ export async function rewritePictures(ref: DocumentReference, change: (pictures:
     if (Object.keys(fields).length === 0) return false;
     if (kind === "board" && !fitsWithCopies({ ...fresh.data(), ...fields })) return false;
     transaction.update(ref, kind === "list" ? { ...fields, ...nextRevision() } : fields);
+    if (kind === "list") job = warmJobBetween(ref.id, revisionOf(fresh.data()) + 1, before, after);
     return true;
   });
+  const queued = job as PictureWarmJob | null;
+  if (written && queued !== null && (queued.cards.length > 0 || queued.previews.length > 0)) await warm(queued);
+  return written;
 }
 
 /** Every copy path a list or a ranking shows. */
