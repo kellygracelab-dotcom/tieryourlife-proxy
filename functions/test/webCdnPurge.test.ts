@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { callWebCdnPurge, takeDownPictures, WEB_CDN_PURGE_URL, WEB_CDN_PURGES, type TakedownPictureTools, type WebCdnPurge } from "../src/webCdnPurge";
+import { callWebCdnPurge, notePurge, takeDownPictures, WEB_CDN_PURGE_URL, WEB_CDN_PURGES, type TakedownPictureTools, type WebCdnPurge } from "../src/webCdnPurge";
 
 function tools(over: Partial<TakedownPictureTools> = {}) {
   const steps: string[] = [];
@@ -85,5 +85,27 @@ describe("a takedown asks the site to clear its CDN (Web, 28.11.2026)", () => {
     const { all, asked } = tools({ discardOwn: async () => { throw new Error("storage said no"); } });
     await assert.rejects(takeDownPictures("L", all), /storage said no/);
     assert.deepEqual(asked, []);
+  });
+});
+
+describe("a note when an author withdraws a list or an account is erased (Web, 28.11.2026)", () => {
+  it("writes the note with each path once, then calls the site", async () => {
+    const steps: string[] = [];
+    const asked: WebCdnPurge[] = [];
+    await notePurge({ listId: "L", reason: "withdrawn", paths: ["published/L/p1", "published/L/w200/p1", "published/L/p1"] }, {
+      askPurge: async (purge) => void (steps.push("ask"), asked.push(purge)),
+      callPurge: async () => void steps.push("call"),
+    });
+    assert.deepEqual(steps, ["ask", "call"]);
+    assert.deepEqual(asked, [{ listId: "L", reason: "withdrawn", paths: ["published/L/p1", "published/L/w200/p1"] }]);
+  });
+
+  it("never fails the withdrawal or the erasure: a note not written still calls, a call that fails is let go", async () => {
+    const steps: string[] = [];
+    await notePurge({ listId: "L", reason: "erased", paths: [] }, {
+      askPurge: async () => { steps.push("ask"); throw new Error("firestore said no"); },
+      callPurge: async () => { steps.push("call"); throw new Error("HTTP 503"); },
+    });
+    assert.deepEqual(steps, ["ask", "call"]);
   });
 });

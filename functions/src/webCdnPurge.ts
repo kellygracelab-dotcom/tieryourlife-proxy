@@ -4,11 +4,13 @@ import { discardPublished } from "./publishedPictures";
 import { isDemoEmulator } from "./emulator";
 
 /*
- * The site's CDN keeps a published picture a day (Web, 28.11.2026), and Hosting's CDN cannot be cleared
- * by path. So after a moderation takedown has deleted a list's pictures, the Proxy leaves a note here and
- * calls the site's `POST /api/cdn-purge`, which takes the notes not done yet, removes the site's smaller
- * copies of every path named, clears the whole CDN with a new Hosting release and marks them `doneAt`. Only a takedown writes one: a list its author withdraws, an erased account
- * and a copy no list names any more hide nothing urgent, and a day of an edge copy is their trade-off.
+ * The site's CDN keeps a published picture for days (Web, 28.11.2026: a day, then 7 days), and Hosting's CDN
+ * cannot be cleared by path. So after a list's pictures are deleted, the Proxy leaves a note here and calls
+ * the site's `POST /api/cdn-purge`, which takes the notes not done yet, removes the site's smaller copies of
+ * every path named, clears the whole CDN with a new Hosting release and marks them `doneAt`. A note is
+ * written when moderation takes a list down, when its author withdraws it and, one per list, when an
+ * account is erased (Web chose an immediate clearing for each, 28.11.2026). A copy no list names any more
+ * (retired, removed after 30 days) and a catalogue copy fetched again in place hide nothing: no note.
  * Nothing else reads this collection; clients cannot (firestore.rules).
  */
 export const WEB_CDN_PURGES = "webCdnPurges";
@@ -19,7 +21,7 @@ export const WEB_CDN_PURGE_WAIT_MS = 5_000;
 
 export interface WebCdnPurge {
   listId: string;
-  reason: "takedown";
+  reason: "takedown" | "withdrawn" | "erased";
   /** Every file deleted, as its full path in the bucket (`published/{list}/{name}`). */
   paths: string[];
 }
@@ -48,12 +50,40 @@ export async function takeDownPictures(listId: string, tools: TakedownPictureToo
   const own = await tools.ownFiles(listId);
   await tools.discardOwn(listId);
   const copies = await tools.discardCopies(listId);
-  await tools.askPurge({ listId, reason: "takedown", paths: [...new Set([...own, ...copies])] }).catch((error) => {
-    console.error(`Web CDN purge for ${listId} not asked: ${(error as Error).message}`);
+  await notePurge({ listId, reason: "takedown", paths: [...own, ...copies] }, tools);
+}
+
+/** Only what writing a note and calling the site take. */
+export type PurgeNoteTools = Pick<TakedownPictureTools, "askPurge" | "callPurge">;
+
+/**
+ * The note for [purge] written (its paths each once) and the site called, after the files are deleted.
+ * Neither ever throws: a note not written is logged as an error, and the edge copy lives out its time; a
+ * call that fails or takes longer than a few seconds is logged and leaves the note for the next call.
+ */
+export async function notePurge(purge: WebCdnPurge, tools: PurgeNoteTools): Promise<void> {
+  await tools.askPurge({ ...purge, paths: [...new Set(purge.paths)] }).catch((error) => {
+    console.error(`Web CDN purge for ${purge.listId} not asked: ${(error as Error).message}`);
   });
   await tools.callPurge().catch((error) => {
-    console.warn(`Web CDN purge call failed for ${listId}: ${(error as Error).message}`);
+    console.warn(`Web CDN purge call failed for ${purge.listId}: ${(error as Error).message}`);
   });
+}
+
+/** The full paths of the files in a list's own published folder (its smaller copies among them). */
+export async function publishedFilesOf(listId: string): Promise<string[]> {
+  const [files] = await getStorage().bucket().getFiles({ prefix: `published/${listId}/` });
+  return files.map((file) => file.name);
+}
+
+/** Writing notes and calling the real site; never the real site from the emulator. */
+export function realPurgeNoteTools(): PurgeNoteTools {
+  return {
+    askPurge: async (purge) => {
+      await getFirestore().collection(WEB_CDN_PURGES).add({ at: FieldValue.serverTimestamp(), ...purge });
+    },
+    callPurge: () => (isDemoEmulator() ? Promise.resolve() : callWebCdnPurge()),
+  };
 }
 
 /** Calls the site's route; anything but a 2xx answer within [waitMs] is an error. */
@@ -64,16 +94,9 @@ export async function callWebCdnPurge(fetcher: typeof fetch = fetch, waitMs: num
 
 export function realTakedownPictureTools(discardCopies: (listId: string) => Promise<string[]>): TakedownPictureTools {
   return {
-    ownFiles: async (listId) => {
-      const [files] = await getStorage().bucket().getFiles({ prefix: `published/${listId}/` });
-      return files.map((file) => file.name);
-    },
+    ownFiles: publishedFilesOf,
     discardOwn: (listId) => discardPublished(listId),
     discardCopies,
-    askPurge: async (purge) => {
-      await getFirestore().collection(WEB_CDN_PURGES).add({ at: FieldValue.serverTimestamp(), ...purge });
-    },
-    // The emulator's takedowns never reach the real site.
-    callPurge: () => (isDemoEmulator() ? Promise.resolve() : callWebCdnPurge()),
+    ...realPurgeNoteTools(),
   };
 }
