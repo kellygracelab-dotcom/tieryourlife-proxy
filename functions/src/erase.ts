@@ -10,6 +10,7 @@ import { auditTargetsOf, withoutNames } from "./audit";
 import { ERASED_PROPOSER, topicAfterErasure, type TopicStatus } from "./topics";
 import { keepBanPastErasure } from "./banIdentities";
 import { markErased } from "./auth";
+import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -93,12 +94,23 @@ export async function eraseAccount(uid: string): Promise<void> {
   // their photographs shows none. Other people's rankings of their lists go
   // as they would with the list taken down.
   const published = await db.collection(PUBLISHED).where("authorUid", "==", uid).get();
-  for (const doc of published.docs) {
-    await dropPhotoCopiesOf(doc.id);
-    await discardPublished(doc.id);
-    await discardRankingsOf(doc.id);
-    await removeWhere(REPORTS, "listId", "==", doc.id);
-    await doc.ref.delete();
+  // One note for the account's deleted pictures, cleared within the hour (src/webCdnPurge.ts); written
+  // even when a step below throws, for what was deleted by then.
+  const gone: string[] = [];
+  const listIds: string[] = [];
+  try {
+    for (const doc of published.docs) {
+      gone.push(...(await dropPhotoCopiesOf(doc.id)));
+      const own = await publishedFilesOf(doc.id);
+      await discardPublished(doc.id);
+      gone.push(...own);
+      listIds.push(doc.id);
+      await discardRankingsOf(doc.id);
+      await removeWhere(REPORTS, "listId", "==", doc.id);
+      await doc.ref.delete();
+    }
+  } finally {
+    if (listIds.length > 0) await notePurge({ listId: listIds[0], listIds, reason: "erased", paths: gone }, realPurgeNoteTools(), { now: false });
   }
 
   // Everything that names them, then the follows a count stands on.
@@ -171,10 +183,11 @@ export async function eraseAccount(uid: string): Promise<void> {
  * Their photographs, copied into other people's lists and rankings that took
  * them from [listId] (`picturesFrom`), come out of those: the card shows no
  * picture, and the copy's file goes. Pictures from catalogues and other sites
- * stay where they are, being nobody's own.
+ * stay where they are, being nobody's own. The paths of the files deleted.
  */
-async function dropPhotoCopiesOf(listId: string): Promise<void> {
+async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
   const db = getFirestore();
+  const deleted: string[] = [];
   for (const holder of COPY_HOLDERS) {
     const copies = await db.collection(holder.collection).where("picturesFrom", "array-contains", listId).get();
     for (const copy of copies.docs) {
@@ -195,9 +208,10 @@ async function dropPhotoCopiesOf(listId: string): Promise<void> {
           ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, ...nextRevision() }
           : { addedCards: without.items });
       });
-      await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom);
+      deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom)));
     }
   }
+  return deleted;
 }
 
 /** Copies that credited them by uid and name credit nobody; each one rewritten leaves the query. */

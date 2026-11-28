@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { callWebCdnPurge, takeDownPictures, WEB_CDN_PURGE_URL, WEB_CDN_PURGES, type TakedownPictureTools, type WebCdnPurge } from "../src/webCdnPurge";
+import { callWebCdnPurge, notePurge, PURGE_PATHS_PER_NOTE, purgeWaitingNotes, takeDownPictures, WEB_CDN_PURGE_URL, WEB_CDN_PURGES, type TakedownPictureTools, type WebCdnPurge } from "../src/webCdnPurge";
 
 function tools(over: Partial<TakedownPictureTools> = {}) {
   const steps: string[] = [];
@@ -85,5 +85,64 @@ describe("a takedown asks the site to clear its CDN (Web, 28.11.2026)", () => {
     const { all, asked } = tools({ discardOwn: async () => { throw new Error("storage said no"); } });
     await assert.rejects(takeDownPictures("L", all), /storage said no/);
     assert.deepEqual(asked, []);
+  });
+});
+
+describe("a note when an author withdraws a list or an account is erased (Web, Coordinator, 28.11.2026)", () => {
+  const recorder = () => {
+    const steps: string[] = [];
+    const asked: WebCdnPurge[] = [];
+    return { steps, asked, tools: { askPurge: async (purge: WebCdnPurge) => void (steps.push("ask"), asked.push(purge)), callPurge: async () => void steps.push("call") } };
+  };
+
+  it("writes the note with each path once and calls the site at once, as a takedown does", async () => {
+    const { steps, asked, tools } = recorder();
+    await notePurge({ listId: "L", reason: "takedown", paths: ["published/L/p1", "published/L/w200/p1", "published/L/p1"] }, tools);
+    assert.deepEqual(steps, ["ask", "call"]);
+    assert.deepEqual(asked, [{ listId: "L", reason: "takedown", paths: ["published/L/p1", "published/L/w200/p1"] }]);
+  });
+
+  it("only leaves the note for a withdrawal or an erasure: the hourly look calls", async () => {
+    const { steps, asked, tools } = recorder();
+    await notePurge({ listId: "L", reason: "withdrawn", paths: ["published/L/p1"] }, tools, { now: false });
+    assert.deepEqual(steps, ["ask"]);
+    assert.equal(asked[0].reason, "withdrawn");
+  });
+
+  it("writes an account's many paths in parts a document holds, and a note with no path at all", async () => {
+    const { asked, tools } = recorder();
+    const paths = Array.from({ length: PURGE_PATHS_PER_NOTE * 2 + 1 }, (_, n) => `published/L/p${n}`);
+    await notePurge({ listId: "L", listIds: ["L", "M"], reason: "erased", paths }, tools, { now: false });
+    assert.deepEqual(asked.map((note) => note.paths.length), [PURGE_PATHS_PER_NOTE, PURGE_PATHS_PER_NOTE, 1]);
+    assert.ok(asked.every((note) => note.reason === "erased" && note.listIds?.join() === "L,M"));
+    assert.deepEqual(asked.flatMap((note) => note.paths), paths);
+    const empty = recorder();
+    await notePurge({ listId: "L", reason: "erased", paths: [] }, empty.tools, { now: false });
+    assert.deepEqual(empty.asked.map((note) => note.paths), [[]]);
+  });
+
+  it("never fails the withdrawal or the erasure: a note not written still calls, a call that fails is let go", async () => {
+    const steps: string[] = [];
+    await notePurge({ listId: "L", reason: "takedown", paths: [] }, {
+      askPurge: async () => { steps.push("ask"); throw new Error("firestore said no"); },
+      callPurge: async () => { steps.push("call"); throw new Error("HTTP 503"); },
+    });
+    assert.deepEqual(steps, ["ask", "call"]);
+  });
+});
+
+describe("the hourly look at notes waiting (28.11.2026)", () => {
+  it("calls the site once when a note waits, and not at all when none does", async () => {
+    let calls = 0;
+    assert.equal(await purgeWaitingNotes(async () => true, async () => void calls++), true);
+    assert.equal(await purgeWaitingNotes(async () => false, async () => void calls++), false);
+    assert.equal(calls, 1);
+  });
+
+  it("never throws: notes that cannot be read call nothing, a call that fails is let go", async () => {
+    let calls = 0;
+    assert.equal(await purgeWaitingNotes(async () => { throw new Error("firestore said no"); }, async () => void calls++), false);
+    assert.equal(calls, 0);
+    assert.equal(await purgeWaitingNotes(async () => true, async () => { throw new Error("HTTP 503"); }), true);
   });
 });

@@ -47,6 +47,7 @@ import {
 import { USER_AGENT, type PictureSource } from "./pictureSources";
 import { publishAfterLeftovers } from "./publishAfter";
 import { publishAfterWork } from "./publishAfterJobs";
+import { purgeWaitingNotes } from "./webCdnPurge";
 
 const LISTS = "publishedLists";
 const RANKINGS = "rankings";
@@ -72,6 +73,8 @@ export const copyPicturesSoon = onSchedule(
     if (isDemoEmulator()) return;
     const summary = await copyQueuedPictures(Date.now() + 240_000);
     if (summary.queued > 0) console.log(`Queued picture copies: ${JSON.stringify(summary)}`);
+    // Once an hour, the site asked to clear its CDN when a withdrawn list's or an erased account's note waits (src/webCdnPurge.ts).
+    if (new Date().getUTCMinutes() < 15 && (await purgeWaitingNotes())) console.log("Web CDN purge asked for waiting notes");
     // An Update's credits and retiring whose run stopped halfway (src/publishAfter.ts).
     const left = await publishAfterLeftovers(publishAfterWork).catch(() => 0);
     if (left > 0) console.log(`Publish after leftovers: ${left}`);

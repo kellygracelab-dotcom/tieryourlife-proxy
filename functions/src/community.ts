@@ -11,7 +11,7 @@ import { awaitsApproval, feedApprovalOn, inFeeds, noteCommunityReview, waitsOnPu
 import { doPublishAfter, queuePublishAfter, type PublishAfterJob } from "./publishAfter";
 import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
-import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
+import { notePurge, publishedFilesOf, realPurgeNoteTools, realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { requireUser, type Identity } from "./auth";
@@ -4683,8 +4683,11 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
     batch.update(getFirestore().collection(TOPICS).doc(stored.topicId), { listCount: FieldValue.increment(-1) });
   }
   await batch.commit();
+  // Its own pictures go, and a note for the site's CDN stays, cleared within the hour (src/webCdnPurge.ts);
+  // copies other lists made of them stay theirs.
+  const own = await publishedFilesOf(id);
   await discardPublished(id);
-  await discardRankingsOf(id);
+  await Promise.all([notePurge({ listId: id, reason: "withdrawn", paths: own }, realPurgeNoteTools(), { now: false }), discardRankingsOf(id)]);
   response.status(204).send();
 }
 
