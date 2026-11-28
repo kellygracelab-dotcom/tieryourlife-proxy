@@ -94,15 +94,23 @@ export async function eraseAccount(uid: string): Promise<void> {
   // their photographs shows none. Other people's rankings of their lists go
   // as they would with the list taken down.
   const published = await db.collection(PUBLISHED).where("authorUid", "==", uid).get();
-  for (const doc of published.docs) {
-    const copies = await dropPhotoCopiesOf(doc.id);
-    const own = await publishedFilesOf(doc.id);
-    await discardPublished(doc.id);
-    // One note per list, and the site clears its CDN of them (src/webCdnPurge.ts).
-    await notePurge({ listId: doc.id, reason: "erased", paths: [...own, ...copies] }, realPurgeNoteTools());
-    await discardRankingsOf(doc.id);
-    await removeWhere(REPORTS, "listId", "==", doc.id);
-    await doc.ref.delete();
+  // One note for the account's deleted pictures, cleared within the hour (src/webCdnPurge.ts); written
+  // even when a step below throws, for what was deleted by then.
+  const gone: string[] = [];
+  const listIds: string[] = [];
+  try {
+    for (const doc of published.docs) {
+      gone.push(...(await dropPhotoCopiesOf(doc.id)));
+      const own = await publishedFilesOf(doc.id);
+      await discardPublished(doc.id);
+      gone.push(...own);
+      listIds.push(doc.id);
+      await discardRankingsOf(doc.id);
+      await removeWhere(REPORTS, "listId", "==", doc.id);
+      await doc.ref.delete();
+    }
+  } finally {
+    if (listIds.length > 0) await notePurge({ listId: listIds[0], listIds, reason: "erased", paths: gone }, realPurgeNoteTools(), { now: false });
   }
 
   // Everything that names them, then the follows a count stands on.

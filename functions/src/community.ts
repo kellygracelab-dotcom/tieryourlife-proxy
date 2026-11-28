@@ -4683,11 +4683,11 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
     batch.update(getFirestore().collection(TOPICS).doc(stored.topicId), { listCount: FieldValue.increment(-1) });
   }
   await batch.commit();
-  // Its own pictures go, and the site clears its CDN of them (src/webCdnPurge.ts); copies other lists
-  // made of them stay theirs. The call waits a few seconds at most, beside the rankings going.
+  // Its own pictures go, and a note for the site's CDN stays, cleared within the hour (src/webCdnPurge.ts);
+  // copies other lists made of them stay theirs.
   const own = await publishedFilesOf(id);
   await discardPublished(id);
-  await Promise.all([notePurge({ listId: id, reason: "withdrawn", paths: own }, realPurgeNoteTools()), discardRankingsOf(id)]);
+  await Promise.all([notePurge({ listId: id, reason: "withdrawn", paths: own }, realPurgeNoteTools(), { now: false }), discardRankingsOf(id)]);
   response.status(204).send();
 }
 
