@@ -41,14 +41,31 @@ describe("the proxy under the demo emulators", () => {
       const text = await reply.text();
       return { status: reply.status, body: text.length === 0 ? {} : (JSON.parse(text) as Record<string, unknown>) };
     };
+    // The other smoke files run at the same time and publish, so counters (a section's listCount, lists30d,
+    // newThisWeek) can move between two reads. The guest's answer is compared only with a token-less answer
+    // read on both sides of it and unchanged: counters only grow, so nothing moved in between (28.11.2026).
+    const sameAsGuest = async (path: string, message: string, part = (body: Record<string, unknown>): unknown => body) => {
+      for (let attempt = 1; ; attempt++) {
+        const before = await bare("GET", path);
+        const asGuest = await call(guest, "GET", path);
+        const after = await bare("GET", path);
+        assert.equal(before.status, 200, JSON.stringify(before.body));
+        let still = true;
+        try { assert.deepEqual(part(after.body), part(before.body)); } catch { still = false; }
+        if (still || attempt === 5) {
+          assert.deepEqual(part(after.body), part(before.body), `${path}: the data kept moving for ${attempt} attempts`);
+          assert.deepEqual(part(before.body), part(asGuest.body), message);
+          return before;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    };
     const body = { title: "Guest read smoke list", category: "film_tv", tiers: [TIER], items: [{ title: "Card", tierIndex: 0 }] };
     const published = await call(token, "POST", "/lists", body);
     assert.equal(published.status, 201, JSON.stringify(published.body));
     const id = String(published.body.id);
 
-    const one = await bare("GET", `/lists/${id}`);
-    assert.equal(one.status, 200, JSON.stringify(one.body));
-    assert.deepEqual(one.body, (await call(guest, "GET", `/lists/${id}`)).body, "the same list a guest's token reads");
+    const one = await sameAsGuest(`/lists/${id}`, "the same list a guest's token reads");
     assert.equal(one.body.mine, undefined);
     assert.equal((await bare("GET", `/lists/lists/${id}`)).status, 200, "by the Hosting-style path too");
 
@@ -57,15 +74,11 @@ describe("the proxy under the demo emulators", () => {
     // Not compared with a guest's page: the other smoke files publish meanwhile.
     assert.ok(Array.isArray(feed.body.lists) && (feed.body.lists as { mine?: true }[]).every((list) => list.mine === undefined));
     assert.equal((await bare("GET", "/lists?fresh=1")).status, 200);
-    const sections = await bare("GET", "/lists/sections");
-    assert.equal(sections.status, 200, JSON.stringify(sections.body));
-    assert.deepEqual(sections.body.sections, (await call(guest, "GET", "/lists/sections")).body.sections);
+    const sections = await sameAsGuest("/lists/sections", "the same sections a guest's token reads", (body) => body.sections);
     assert.equal(sections.body.role, null);
     const first = (sections.body.sections as { id: string }[])[0]?.id;
     if (first) assert.equal((await bare("GET", `/lists/sections/${first}`)).status, 200);
-    const rankings = await bare("GET", `/lists/${id}/rankings`);
-    assert.equal(rankings.status, 200, JSON.stringify(rankings.body));
-    assert.deepEqual(rankings.body, (await call(guest, "GET", `/lists/${id}/rankings`)).body);
+    await sameAsGuest(`/lists/${id}/rankings`, "the same rankings a guest's token reads");
     const author = String(((await call(token, "GET", "/lists/mine")).body.lists as { id: string; authorUid: string }[]).find((list) => list.id === id)?.authorUid);
     const followers = await bare("GET", `/lists/follow/${author}`);
     assert.equal(followers.status, 200, JSON.stringify(followers.body));
