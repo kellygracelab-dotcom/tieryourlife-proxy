@@ -7,7 +7,8 @@
  *
  * What the site's pages ask for (Web, src/lib/pictureSize.ts, a copy at least twice the shown width):
  * a card's picture at /img/200 (64 CSS px tiles), a collage cell's at /img/400 (200 CSS px), and the
- * feed card's collage at its own `collageUrl`. A cover and the game modes read the original, which the
+ * feed card's collage at its own `collageUrl`; a card also at /img/800 and /img/1200 for the duel and for
+ * screens that want more. A cover and the game modes read the original, which the
  * site sends as it is: nothing to make.
  *
  * A job per list and revision in `pictureWarmJobs`, done by the `warmPictures` trigger
@@ -32,6 +33,11 @@ export const PREVIEW_WIDTH = 400;
 export const PICTURES_VERSION = "?v=3";
 /** The duel's card, sharp on a phone (Web #300, 28.11.2026). */
 export const DUEL_WIDTH = 800;
+/**
+ * The site's largest copy (Web, 29.11.2026): the duel on a phone of 2.6 pixels to a point and a wide
+ * picture take it instead of the original.
+ */
+export const LARGEST_WIDTH = 1200;
 /** At most this many asked at once: the site's function draws them on one vCPU. */
 export const WARM_AT_ONCE = 3;
 /** Under Hosting's 60 s. */
@@ -111,6 +117,7 @@ export function warmAddresses(cards: readonly string[], previews: readonly strin
     ...previews.slice(0, WARM_MOST).map((path) => `${SITE_IMG}${PREVIEW_WIDTH}/${path}${PICTURES_VERSION}`),
     ...shown.map((path) => `${SITE_IMG}${CARD_WIDTH}/${path}${PICTURES_VERSION}`),
     ...shown.map((path) => `${SITE_IMG}${DUEL_WIDTH}/${path}${PICTURES_VERSION}`),
+    ...shown.map((path) => `${SITE_IMG}${LARGEST_WIDTH}/${path}${PICTURES_VERSION}`),
   ];
 }
 

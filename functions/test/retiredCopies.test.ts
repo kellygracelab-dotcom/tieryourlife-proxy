@@ -78,11 +78,13 @@ describe("retiring a republished list's copies", () => {
       { name: `published/${LIST}/dropped_p_1` },
       { name: `published/${LIST}/w200/dropped_p_1` },
       { name: `published/${LIST}/w400/dropped_p_1` },
+      { name: `published/${LIST}/w1200/dropped_p_1` },
       { name: `published/${LIST}/w200/another-attempt_p_2` },
     ]);
     await retireUnusedPublished(LIST, ["kept_p_1"], ["kept_p_1", "dropped_p_1"], NOW);
     assert.deepEqual(marks.sort(), [
       [`published/${LIST}/dropped_p_1`, String(NOW)],
+      [`published/${LIST}/w1200/dropped_p_1`, String(NOW)],
       [`published/${LIST}/w200/dropped_p_1`, String(NOW)],
       [`published/${LIST}/w200/kept_p_1`, null],
       [`published/${LIST}/w400/dropped_p_1`, String(NOW)],
