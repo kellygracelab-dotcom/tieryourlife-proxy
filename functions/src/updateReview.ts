@@ -76,6 +76,12 @@ export interface RefusedMark {
 /** The fields staff place a list by; a list they moved after an Update was sent keeps them. */
 export const PLACEMENT_FIELDS = ["category", "topicId", "topicName", "proposedSection", "movedByStaff"] as const;
 
+/**
+ * The fields only the server and staff write: a waiting version's copy of them is as they were when it was
+ * sent, so the list's own always stand. Out of the feed after reports stays out; a staff move stays.
+ */
+export const STAFF_FIELDS = ["underReview", "reviewed", "movedByStaff", "awaitingApproval"] as const;
+
 /** Whether the words reach the queue's bar ([WORTH_A_LOOK]): unread words never do. */
 export function wordsWorthALook(wording: WordingVerdict | null): boolean {
   return wording !== null && decideWordingConcern(wording) !== "none";
@@ -150,11 +156,19 @@ export function readRefusedMark(raw: unknown): RefusedMark | null {
   return { reason: mark.reason, at: mark.at, revision: mark.revision };
 }
 
-/** The list as its author sees it while an Update waits: the waiting version over the approved one. */
+/**
+ * The list as its author sees it while an Update waits: the waiting version over the approved one, the
+ * fields only the server and staff write ([STAFF_FIELDS]) as the list has them now.
+ */
 export function asAuthorSees<T extends object>(approved: T, pending: PendingUpdate | null): T {
   if (pending === null) return approved;
-  const seen: Record<string, unknown> = { ...(approved as Record<string, unknown>), ...pending.list, revision: pending.revision, sentKey: pending.sentKey };
+  const now = approved as Record<string, unknown>;
+  const seen: Record<string, unknown> = { ...now, ...pending.list, revision: pending.revision, sentKey: pending.sentKey };
   for (const field of pending.cleared) delete seen[field];
+  for (const field of STAFF_FIELDS) {
+    if (field in now && now[field] !== undefined) seen[field] = now[field];
+    else delete seen[field];
+  }
   return seen as T;
 }
 
@@ -176,24 +190,42 @@ export function staleForAuthor(base: number | null, seen: { revision?: unknown }
 
 /**
  * What approving writes over the list [current]: the waiting version, its time now, a revision past both,
- * the marks gone. Out of the feed after reports meanwhile, it stays out. A list staff moved after the
- * Update was sent keeps their place.
+ * the marks gone. The fields only the server and staff write stay the list's: out of the feed after
+ * reports meanwhile, it stays out. A list staff moved after the Update was sent keeps their place, and so
+ * does one whose waiting place was decided away meanwhile ([placeGone]: its topic merged, rejected or
+ * removed, or its proposed section decided).
  */
-export function approvalWrite(current: Record<string, unknown>, pending: PendingUpdate): Record<string, unknown> {
+export function approvalWrite(current: Record<string, unknown>, pending: PendingUpdate, placeGone = false): Record<string, unknown> {
   const write: Record<string, unknown> = {
     ...pending.list,
     updatedAt: FieldValue.serverTimestamp(),
     revision: Math.max(pending.revision, revisionOf(current) + 1),
     sentKey: pending.sentKey,
-    underReview: current.underReview === true || pending.list.underReview === true,
     pendingUpdate: FieldValue.delete(),
     updateRefused: FieldValue.delete(),
   };
   for (const field of pending.cleared) write[field] = FieldValue.delete();
-  if (movedSince(current, pending)) {
+  for (const field of STAFF_FIELDS) delete write[field];
+  write.underReview = current.underReview === true;
+  if (placeGone || movedSince(current, pending)) {
     for (const field of PLACEMENT_FIELDS) write[field] = field in current && current[field] !== undefined ? current[field] : FieldValue.delete();
   }
   return write;
+}
+
+/**
+ * Whether the place a waiting Update asks for was decided away while it waited: a topic it moves the
+ * list into that is gone, rejected or merged, or a proposed section it waits for that is no longer pending.
+ * [topic] and [section] are as read now; undefined when the Update asks for neither change.
+ */
+export function placeGoneSince(
+  topic: { status?: unknown; mergedInto?: unknown } | null | undefined,
+  section: { status?: unknown } | null | undefined,
+): boolean {
+  if (topic === null) return true;
+  if (topic !== undefined && (topic.status === "rejected" || topic.status === "merged" || (typeof topic.mergedInto === "string" && topic.mergedInto !== ""))) return true;
+  if (section === null) return true;
+  return section !== undefined && section.status !== "pending";
 }
 
 /** Whether staff moved the list after the Update was sent. */

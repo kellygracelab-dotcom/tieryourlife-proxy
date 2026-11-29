@@ -460,8 +460,11 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
   // Copies past their limit nothing shows now, and shared copies that no board has shown for a week.
   const sharedUnshown = files.filter((file) => file.name.startsWith(SHARED_COPIES) && !still.has(file.name) &&
     nowMs - (readCopyMeta(file.metadata.metadata as Record<string, unknown> | undefined, file.metadata.timeCreated as string | undefined).copiedAt ?? nowMs) > SHARED_UNSHOWN_MS);
+  // A copy only an Update waiting for staff shows is kept for it (src/updateReview.ts).
+  const waitingNamed = new Set<string>();
+  if (gone.size > 0) for (const doc of (await getFirestore().collection("pendingUpdates").get()).docs) namedPaths(doc.data(), waitingNamed);
   for (const path of gone) {
-    if (still.has(path)) continue;
+    if (still.has(path) || waitingNamed.has(path)) continue;
     await bucket.file(path).delete().catch(() => undefined);
     summary.dropped++;
   }

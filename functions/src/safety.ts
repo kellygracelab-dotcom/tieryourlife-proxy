@@ -86,3 +86,26 @@ export function onTheEdge(verdict: SafeSearchVerdict): "adult" | "racy" | "viole
   if (atLeast(verdict.racy, EDGE_RACY_AT)) return "racy";
   return null;
 }
+
+/**
+ * The custom metadata key a copy on the edge is saved with: what Vision said, as JSON. A copy of the copy
+ * keeps it, so a copy taken into another list, or one a refused Update left, still says so.
+ */
+export const EDGE_META = "safeSearchEdge";
+
+/** The metadata a copy of a picture Vision judged [verdict] is saved with: the mark when on the edge, else nothing. */
+export function edgeMetaFor(verdict: SafeSearchVerdict | null): Record<string, string> {
+  return verdict !== null && onTheEdge(verdict) !== null ? { [EDGE_META]: JSON.stringify(verdict) } : {};
+}
+
+/** A copy's edge mark read back from its custom metadata; null when it has none. */
+export function readEdgeMeta(custom: Record<string, unknown> | null | undefined): SafeSearchVerdict | null {
+  const raw = custom?.[EDGE_META];
+  if (typeof raw !== "string") return null;
+  try {
+    const read = JSON.parse(raw) as Partial<SafeSearchVerdict>;
+    return { adult: read.adult ?? "UNKNOWN", racy: read.racy ?? "UNKNOWN", violence: read.violence ?? "UNKNOWN" };
+  } catch {
+    return { adult: "UNKNOWN", racy: "UNKNOWN", violence: "UNKNOWN" };
+  }
+}

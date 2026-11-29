@@ -4,6 +4,8 @@ import {
   decideSafe,
   isPictureId,
   onTheEdge,
+  edgeMetaFor,
+  readEdgeMeta,
   MAX_OWN_PICTURES_PER_LIST,
   type Likelihood,
 } from "../src/safety";
@@ -94,5 +96,17 @@ describe("onTheEdge (29.11.2026)", () => {
     const edge = verdict("POSSIBLE", "LIKELY", "POSSIBLE");
     assert.deepEqual(decideSafe(edge), { ok: true });
     assert.equal(onTheEdge(edge), "adult");
+  });
+});
+
+describe("the edge mark a copy keeps (29.11.2026)", () => {
+  it("is written only for a picture on the edge, and read back as Vision said it", () => {
+    assert.deepEqual(edgeMetaFor(verdict("UNLIKELY")), {});
+    assert.deepEqual(edgeMetaFor(null), {});
+    const edge = verdict("POSSIBLE");
+    assert.deepEqual(readEdgeMeta(edgeMetaFor(edge)), edge);
+    assert.equal(readEdgeMeta({}), null);
+    assert.equal(readEdgeMeta(undefined), null);
+    assert.deepEqual(readEdgeMeta({ safeSearchEdge: "not json" }), { adult: "UNKNOWN", racy: "UNKNOWN", violence: "UNKNOWN" }, "a mark that does not read is still a mark");
   });
 });

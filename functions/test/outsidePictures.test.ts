@@ -314,9 +314,17 @@ describe("copying pictures from other sites", () => {
     const edgy = "https://pictures.example/edgy.jpg";
     const racy = { adult: "UNLIKELY" as const, racy: "LIKELY" as const, violence: "VERY_UNLIKELY" as const };
     const tools = fakeTools({ verdicts: { [edgy]: racy } });
+    const metas = new Map<string, Record<string, string> | undefined>();
+    const save = tools.save;
+    tools.save = async (path, bytes, type, meta) => {
+      metas.set(path, meta);
+      await save(path, bytes, type, meta);
+    };
     const done = await copyOutside(folder, ["https://pictures.example/calm.jpg", edgy], tools, { atOnce: 1 });
     assert.ok(done.ok);
     assert.deepEqual(done.edges, [{ address: copyAddress(folder, edgy), verdict: racy }]);
+    assert.deepEqual(JSON.parse(metas.get(folder + outsideName(edgy))?.safeSearchEdge ?? "null"), racy, "the copy keeps its mark");
+    assert.equal(metas.get(folder + outsideName("https://pictures.example/calm.jpg"))?.safeSearchEdge, undefined);
     const calm = await copyOutside(folder, ["https://pictures.example/calm2.jpg"], fakeTools());
     assert.ok(calm.ok);
     assert.equal("edges" in calm, false);

@@ -11,6 +11,7 @@ import {
   movedSince,
   nextRevisionAfter,
   pendingFieldsOf,
+  placeGoneSince,
   readPendingUpdate,
   readRefusedMark,
   refusalReason,
@@ -76,15 +77,25 @@ describe("an Update held for staff (29.11.2026)", () => {
   });
 
   it("shows its author the waiting version over the list, with its revision; nobody else's view changes", () => {
-    const approved = { title: "Old title", revision: 5, sentKey: "k5", takeCount: 9, movedByStaff: { from: "x" } };
+    const approved = { title: "Old title", revision: 5, sentKey: "k5", takeCount: 9, coverAttribution: { a: 1 } };
     assert.equal(asAuthorSees(approved, null), approved);
-    const seen = asAuthorSees(approved, pending({ cleared: ["movedByStaff"] })) as Record<string, unknown>;
+    const seen = asAuthorSees(approved, pending({ cleared: ["coverAttribution"] })) as Record<string, unknown>;
     assert.equal(seen.title, "New title");
     assert.equal(seen.revision, 6);
     assert.equal(seen.sentKey, "k6");
     assert.equal(seen.takeCount, 9, "what the Update does not write stays the list's");
-    assert.equal("movedByStaff" in seen, false);
+    assert.equal("coverAttribution" in seen, false);
     assert.equal(approved.title, "Old title");
+  });
+
+  it("keeps the fields only the server and staff write as the list has them now, under its author's view too", () => {
+    const hidden = { title: "Old", revision: 5, underReview: true, reviewed: false, movedByStaff: { at: 2 } };
+    const seen = asAuthorSees(hidden, pending({ list: { title: "New", underReview: false, reviewed: false, movedByStaff: { at: 1 } }, cleared: ["movedByStaff"] })) as Record<string, unknown>;
+    assert.equal(seen.title, "New");
+    assert.equal(seen.underReview, true, "hidden after reports while it waited: the next Update keeps it hidden");
+    assert.deepEqual(seen.movedByStaff, { at: 2 }, "a staff move after it was sent stands");
+    const unmoved = asAuthorSees({ title: "Old" }, pending({ list: { title: "New", movedByStaff: { at: 1 } } })) as Record<string, unknown>;
+    assert.equal("movedByStaff" in unmoved, false);
   });
 
   it("numbers the next version past the list, the waiting one and a refused one", () => {
@@ -127,6 +138,23 @@ describe("an Update held for staff (29.11.2026)", () => {
     assert.equal(movedSince({ movedByStaff: { at: 1 } }, pending({ sawMovedByStaff: { at: 1 } })), false);
     const unmoved = approvalWrite({ revision: 5, category: "film_tv" }, pending());
     assert.equal(unmoved.topicId, "T2", "not moved: the Update's own place");
+    const decided = approvalWrite({ revision: 5, category: "film_tv", topicId: "T1", topicName: "One" }, pending(), true);
+    assert.equal(decided.topicId, "T1", "its topic decided away meanwhile: the list stays where it is");
+    assert.equal(decided.title, "New title");
+    assert.equal(approvalWrite({ revision: 5 }, pending({ list: { title: "x", underReview: true } })).underReview, false, "only the list says whether it is hidden");
+  });
+
+  it("finds the asked place gone when its topic is removed, rejected or merged, or its proposed section decided", () => {
+    assert.equal(placeGoneSince(undefined, undefined), false, "no change of place asked");
+    assert.equal(placeGoneSince({ status: "approved" }, undefined), false);
+    assert.equal(placeGoneSince({ status: "pending" }, undefined), false);
+    assert.equal(placeGoneSince(null, undefined), true);
+    assert.equal(placeGoneSince({ status: "rejected" }, undefined), true);
+    assert.equal(placeGoneSince({ status: "merged" }, undefined), true);
+    assert.equal(placeGoneSince({ status: "approved", mergedInto: "T9" }, undefined), true);
+    assert.equal(placeGoneSince(undefined, { status: "pending" }), false);
+    assert.equal(placeGoneSince(undefined, { status: "approved" }), true);
+    assert.equal(placeGoneSince(undefined, null), true);
   });
 
   it("refuses only with a reason of 1 to 500 characters, trimmed", () => {

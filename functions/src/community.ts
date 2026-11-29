@@ -85,6 +85,7 @@ import {
   retireUnusedPublished,
   adoptForeignCopies,
   discardCopiesIn,
+  edgesMarkedIn,
   sourcesInNames,
   publishedNamesIn,
 } from "./publishedPictures";
@@ -280,6 +281,7 @@ import {
   nextRevisionAfter,
   PENDING_UPDATES,
   pendingFieldsOf,
+  placeGoneSince,
   readPendingUpdate,
   readRefusedMark,
   refusalReason,
@@ -3633,7 +3635,8 @@ async function publish(
       title: list.title,
       titleLower: list.titleLower,
       // A title kept keeps its keys, translations and all; a new one starts from its own words.
-      ...(previous?.title === list.title && previous.searchKeys !== undefined ? {} : searchFieldsFor([list.title])),
+      // Against the list readers see: a waiting Update's keys are not the list's.
+      ...(approved?.title === list.title && approved.searchKeys !== undefined ? {} : searchFieldsFor([list.title])),
       category,
       proposedSection: attachment.kind === "none" && implied === null ? section.proposedSection : null,
       topicId,
@@ -3679,7 +3682,17 @@ async function publish(
       name,
       verdict: (pendingBefore?.why.pictures.find((one) => one.name === name) ?? null) as SafeSearchVerdict | null,
     }));
-    const edgesShown = [...newEdges, ...carried].filter((edge) => shownNames.has(edge.name));
+    // A copy this Update shows that readers do not see now, and that was not looked at in this request,
+    // says by its own mark whether it is on the edge: a refused or replaced Update's copy kept for a month,
+    // or a copy taken from another list's folder (a copy keeps its file's metadata).
+    const folder = `published/${target}/`;
+    const lookedNow = new Set([...newEdges, ...carried].map((edge) => edge.name));
+    for (const one of outcomes) if (one.ok && one.looked) publishedNamesIn(target, [one.address]).forEach((name) => lookedNow.add(name));
+    for (const path of [...outside.saved, ...catalogue.saved]) if (path.startsWith(folder)) lookedNow.add(path.slice(folder.length));
+    const approvedShown = new Set(shownNamesOf(target, approved));
+    const unread = holdPossible ? [...shownNames].filter((name) => !approvedShown.has(name) && !lookedNow.has(name)) : [];
+    const marked = await edgesMarkedIn(folder, unread);
+    const edgesShown = [...newEdges, ...carried, ...marked].filter((edge) => shownNames.has(edge.name));
     const wording = holdPossible ? await wordingWithin(wordingLater) : null;
     const holdThis = holdPossible && holdsUpdate({ on: true, staff: await staffLater, house: false, approved: approved!, wording, edgeNames: edgesShown.map((edge) => edge.name) });
     const why = whyOf(wording, edgesShown);
@@ -4820,8 +4833,12 @@ async function withTheirSources(listIds: string[]): Promise<string[]> {
 }
 
 async function discardCopiesOf(listId: string): Promise<string[]> {
-  const copies = await getFirestore().collection(PUBLISHED).where("picturesFrom", "array-contains", listId).get();
-  return discardCopiesIn(copies.docs.map((copy) => copy.id), listId);
+  const [copies, waiting] = await Promise.all([
+    getFirestore().collection(PUBLISHED).where("picturesFrom", "array-contains", listId).get(),
+    // Updates waiting for staff hold copies in their list's folder too (src/updateReview.ts).
+    getFirestore().collection(PENDING_UPDATES).where("list.picturesFrom", "array-contains", listId).get(),
+  ]);
+  return discardCopiesIn([...new Set([...copies.docs, ...waiting.docs].map((copy) => copy.id))], listId);
 }
 
 async function unpublish(response: Response, identity: Identity, id: string, byline: Byline = bylineOf(identity)): Promise<void> {
@@ -6370,7 +6387,14 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
     if (pending === null) return { kind: "none" };
     if (looked !== null && looked !== pending.revision) return { kind: "changed", revision: pending.revision };
     const current = listDoc!.data() as StoredList;
-    const write = approvalWrite(current as unknown as Record<string, unknown>, pending);
+    // The place the Update asks for, unless staff decided it away meanwhile: then the list stays where it is.
+    const askedTopic = typeof pending.list.topicId === "string" && pending.list.topicId !== current.topicId ? pending.list.topicId : null;
+    const askedSection = typeof pending.list.proposedSection === "string" && pending.list.proposedSection !== current.proposedSection ? pending.list.proposedSection : null;
+    const [topicNow, sectionNow] = await Promise.all([
+      askedTopic === null ? Promise.resolve(undefined) : transaction.get(db.collection(TOPICS).doc(askedTopic)).then((doc) => (doc.exists ? doc.data() : null)),
+      askedSection === null ? Promise.resolve(undefined) : transaction.get(db.collection(SECTIONS).doc(askedSection)).then((doc) => (doc.exists ? doc.data() : null)),
+    ]);
+    const write = approvalWrite(current as unknown as Record<string, unknown>, pending, placeGoneSince(topicNow, sectionNow));
     // The topics' counts follow the list now; a topic removed meanwhile has no count to move.
     const topicBefore = current.topicId ?? null;
     const topicAfter = typeof write.topicId === "string" ? write.topicId : null;

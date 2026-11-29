@@ -13,7 +13,7 @@ import { CATALOGUE_HOSTS, catalogueSourceOf, outsideName } from "./pictureAttrib
 import { downloadPicture } from "./pictureSearch";
 import { addressOf, foreignCopyOf, safeSearchOrNothing } from "./publishedPictures";
 import { dayKey } from "./quota";
-import { decideSafe, onTheEdge, type SafeSearchVerdict, type SafetyRefusal } from "./safety";
+import { decideSafe, edgeMetaFor, onTheEdge, type SafeSearchVerdict, type SafetyRefusal } from "./safety";
 
 // Kept beside each catalogue's attribution; still exported from here.
 export { CATALOGUE_HOSTS, outsideName };
@@ -234,7 +234,7 @@ async function copyWithin(
     }
     const path = folder + outsideName(url) + run.nameSuffix;
     try {
-      await tools.save(path, fetched.bytes, type, copyMetaFor(url, Date.now()));
+      await tools.save(path, fetched.bytes, type, { ...copyMetaFor(url, Date.now()), ...edgeMetaFor(verdict) });
     } catch {
       return null;
     }

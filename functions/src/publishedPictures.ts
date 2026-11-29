@@ -8,7 +8,7 @@ import { getStorage } from "firebase-admin/storage";
 import { storageMediaUrl } from "./publicMedia";
 import { isAnimated } from "./pictureBytes";
 import { chargeVision } from "./visionBudget";
-import { decideSafe, onTheEdge, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
+import { decideSafe, edgeMetaFor, onTheEdge, readEdgeMeta, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
 import { isDemoEmulator, SAFE_VERDICT } from "./emulator";
 
 /** Where a person's own pictures live, readable by them alone. */
@@ -31,8 +31,8 @@ export function addressOf(bucket: string, path: string): string {
 }
 
 export type PictureOutcome =
-  /** `edge`: what Vision said of a photograph looked at now that passed on the edge (`onTheEdge`). */
-  | { id: string; ok: true; address: string; edge?: SafeSearchVerdict }
+  /** `looked`: Vision looked at it in this call. `edge`: what Vision said of a photograph looked at now that passed on the edge (`onTheEdge`). */
+  | { id: string; ok: true; address: string; edge?: SafeSearchVerdict; looked?: true }
   | { id: string; ok: false; because: SafetyRefusal }
   /** Gone, unreadable, or never uploaded. The card simply loses its art. */
   | { id: string; ok: false; because: "missing" };
@@ -189,7 +189,7 @@ export async function copyForPublication(
         const path = publishedPath(listId, one.id + nameSuffix);
         const bytes = one.bytes ?? (await bucket.file(privatePath(authorUid, one.id), { generation: one.generation }).download())[0];
         // The version it was made from, so the next Update can take this copy as it is (`sameVersion`).
-        await bucket.file(path).save(bytes, { contentType: "image/jpeg", resumable: false, metadata: { metadata: { [SOURCE_GENERATION]: String(one.generation) } } });
+        await bucket.file(path).save(bytes, { contentType: "image/jpeg", resumable: false, metadata: { metadata: { [SOURCE_GENERATION]: String(one.generation), ...edgeMetaFor(one.edge ?? null) } } });
         onSaved(path);
       }),
     );
@@ -204,9 +204,31 @@ export async function copyForPublication(
       id: one.id,
       ok: true as const,
       address: addressOf(bucket.name, publishedPath(listId, one.id + nameSuffix)),
+      looked: true as const,
       ...(one.edge ? { edge: one.edge } : {}),
     })),
   ];
+}
+
+/**
+ * The copies among [names] in [folder] whose metadata marks them on the edge (`EDGE_META`), with what Vision
+ * said. A copy that cannot be read counts as on the edge: the cautious side. A few at a time.
+ */
+export async function edgesMarkedIn(folder: string, names: readonly string[]): Promise<{ name: string; verdict: SafeSearchVerdict | null }[]> {
+  const bucket = getStorage().bucket();
+  const marked: { name: string; verdict: SafeSearchVerdict | null }[] = [];
+  for (let at = 0; at < names.length; at += LOOKING_AT_ONCE) {
+    await Promise.all(names.slice(at, at + LOOKING_AT_ONCE).map(async (name) => {
+      try {
+        const [meta] = await bucket.file(folder + name).getMetadata();
+        const verdict = readEdgeMeta(meta.metadata as Record<string, unknown> | undefined);
+        if (verdict !== null) marked.push({ name, verdict });
+      } catch {
+        marked.push({ name, verdict: null });
+      }
+    }));
+  }
+  return marked;
 }
 
 /** A copy's own metadata key: the generation of the photograph it was made from. */
