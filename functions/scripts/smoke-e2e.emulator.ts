@@ -150,6 +150,107 @@ describe("the proxy under the demo emulators", () => {
     }
   });
 
+  it("holds a suspicious Update of a list people see for staff, everybody seeing the approved one meanwhile (29.11.2026)", async () => {
+    const config = getFirestore(initializeApp({ projectId: PROJECT }, "smoke-update-review")).doc("config/feedApproval");
+    await config.set({ on: true });
+    try {
+      const owner = await ownerToken();
+      const author = await newAuthor("update-review");
+      const body = { title: "Update review smoke list", category: "film_tv", tiers: [TIER], items: [{ title: "Card one", tierIndex: 0 }, { title: "Card two", tierIndex: 0 }] };
+      const published = await call(author, "POST", "/lists", body);
+      assert.equal(published.status, 201, JSON.stringify(published.body));
+      const id = String(published.body.id);
+      assert.equal((await call(owner, "POST", `/lists/${id}/approve`, {})).status, 204);
+      const uid = String(((await call(author, "GET", "/lists/mine")).body.lists as { id: string; authorUid: string }[]).find((one) => one.id === id)?.authorUid);
+      const feedTitle = async () => ((await call(guest, "GET", `/lists?author=${uid}`)).body.lists as { id: string; title: string }[]).find((one) => one.id === id)?.title;
+      const mine = async () => ((await call(author, "GET", "/lists/mine")).body.lists as Record<string, unknown>[]).find((one) => one.id === id);
+      const queued = async () => ((await call(owner, "GET", "/lists/admin/updates")).body.updates as Record<string, unknown>[]).find((one) => one.id === id);
+
+      const suspicious = { ...body, title: "Update review smoke e2e-worth-a-look", baseRevision: 1 };
+      const held = await call(author, "POST", `/lists/${id}`, suspicious);
+      assert.equal(held.status, 200, JSON.stringify(held.body));
+      assert.equal(held.body.updateUnderReview, true);
+      assert.equal(held.body.revision, 2);
+      const asGuest = await call(guest, "GET", `/lists/${id}`);
+      assert.equal(asGuest.body.title, body.title, "everybody reads the approved list");
+      assert.equal(asGuest.body.revision, 1);
+      assert.equal(asGuest.body.updateUnderReview, undefined);
+      assert.equal(await feedTitle(), body.title, "and the feed shows it");
+      const asAuthor = await call(author, "GET", `/lists/${id}`);
+      assert.equal(asAuthor.body.title, suspicious.title, "its author reads the waiting Update");
+      assert.equal(asAuthor.body.updateUnderReview, true);
+      assert.equal(asAuthor.body.revision, 2);
+      assert.equal((await mine())?.title, suspicious.title);
+      assert.equal((await mine())?.updateUnderReview, true);
+      const resent = await call(author, "POST", `/lists/${id}`, suspicious);
+      assert.equal(resent.status, 200, JSON.stringify(resent.body));
+      assert.equal(resent.body.updateUnderReview, true, "the same Update sent again is the one waiting");
+      assert.equal(resent.body.revision, 2);
+
+      assert.equal((await call(author, "GET", "/lists/admin/updates")).status, 403);
+      assert.equal((await call(author, "POST", `/lists/admin/updates/${id}/approve`, {})).status, 403);
+      const row = await queued();
+      assert.equal((row?.before as { title?: string } | undefined)?.title, body.title);
+      assert.equal((row?.after as { title?: string } | undefined)?.title, suspicious.title);
+      assert.deepEqual((row?.why as { words?: unknown } | undefined)?.words, { sexual: 0.7 });
+      assert.ok(Number((await call(owner, "GET", "/lists/admin/counts")).body.updatesAwaiting) >= 1);
+      const both = await call(owner, "GET", `/lists/admin/updates/${id}`);
+      assert.equal(both.status, 200, JSON.stringify(both.body));
+      assert.equal((both.body.after as { items: unknown[] }).items.length, 2);
+      assert.equal((both.body.before as { revision: number }).revision, 1);
+
+      const second = await call(author, "POST", `/lists/${id}`, { ...suspicious, title: "Update review smoke again e2e-worth-a-look", baseRevision: 2 });
+      assert.equal(second.status, 200, JSON.stringify(second.body));
+      assert.equal(second.body.revision, 3, "a newer Update replaces the waiting one");
+      assert.equal(((await queued())?.after as { title?: string } | undefined)?.title, "Update review smoke again e2e-worth-a-look");
+      const stale = await call(owner, "POST", `/lists/admin/updates/${id}/refuse`, { reason: "Not this title", revision: 2 });
+      assert.equal(stale.status, 409, JSON.stringify(stale.body));
+      assert.equal(stale.body.code, "UPDATE_CHANGED");
+      assert.equal((await call(owner, "POST", `/lists/admin/updates/${id}/refuse`, { reason: "  " })).status, 400);
+      assert.equal((await call(owner, "POST", `/lists/admin/updates/${id}/refuse`, { reason: "Not this title", revision: 3 })).status, 204);
+      assert.equal((await call(owner, "POST", `/lists/admin/updates/${id}/refuse`, { reason: "Not this title" })).status, 204, "a second click does nothing");
+      assert.equal((await call(guest, "GET", `/lists/${id}`)).body.title, body.title);
+      const refused = await call(author, "GET", `/lists/${id}`);
+      assert.equal(refused.body.title, body.title, "refused, its author reads the approved list too");
+      assert.equal((refused.body.updateRefused as { reason?: string } | undefined)?.reason, "Not this title");
+      assert.equal(refused.body.updateUnderReview, undefined);
+      assert.equal(await queued(), undefined);
+
+      const clean = await call(author, "POST", `/lists/${id}`, { ...body, title: "Update review smoke, clean", baseRevision: 3 });
+      assert.equal(clean.status, 200, JSON.stringify(clean.body));
+      assert.equal(clean.body.updateUnderReview, undefined, "a clean Update read at the refused revision goes out at once");
+      assert.equal(clean.body.revision, 4);
+      assert.equal(await feedTitle(), "Update review smoke, clean");
+      assert.equal((await call(author, "GET", `/lists/${id}`)).body.updateRefused, undefined);
+
+      const third = await call(author, "POST", `/lists/${id}`, { ...suspicious, baseRevision: 4 });
+      assert.equal(third.body.updateUnderReview, true, JSON.stringify(third.body));
+      assert.equal((await call(owner, "POST", `/lists/admin/updates/${id}/approve`, { revision: third.body.revision })).status, 204);
+      assert.equal((await call(owner, "POST", `/lists/admin/updates/${id}/approve`, {})).status, 204, "a second click does nothing");
+      const approved = await call(guest, "GET", `/lists/${id}`);
+      assert.equal(approved.body.title, suspicious.title, "approved, everybody reads it");
+      assert.equal(approved.body.revision, third.body.revision);
+      assert.equal(await feedTitle(), suspicious.title);
+      assert.equal((await mine())?.updateUnderReview, undefined);
+
+      await config.set({ on: false });
+      const off = await call(author, "POST", `/lists/${id}`, { ...suspicious, title: "Update review smoke off e2e-worth-a-look", baseRevision: approved.body.revision });
+      assert.equal(off.status, 200, JSON.stringify(off.body));
+      assert.equal(off.body.updateUnderReview, undefined, "with the switch off Updates go out at once");
+      await config.set({ on: true });
+      const staffList = await call(owner, "POST", "/lists", { ...body, title: "Owner's update review list" });
+      assert.equal(staffList.status, 201, JSON.stringify(staffList.body));
+      const staffUpdate = await call(owner, "POST", `/lists/${staffList.body.id}`, { ...suspicious, title: "Owner's e2e-worth-a-look", baseRevision: 1 });
+      assert.equal(staffUpdate.status, 200, JSON.stringify(staffUpdate.body));
+      assert.equal(staffUpdate.body.updateUnderReview, undefined, "staff are never held");
+
+      assert.equal((await call(owner, "DELETE", `/lists/${staffList.body.id}`)).status, 204);
+      assert.equal((await call(author, "DELETE", `/lists/${id}`)).status, 204);
+    } finally {
+      await config.delete();
+    }
+  });
+
   it("lets no cache keep an answer, a missing board and a refusal included (22.11.2026)", async () => {
     const guest = (await identity("signUp", {})).idToken;
     const asks: [string, string, string | null][] = [

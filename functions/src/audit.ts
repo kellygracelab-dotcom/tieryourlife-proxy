@@ -37,6 +37,9 @@ export const AUDIT_ACTIONS = [
   "list.withdrawn_hidden",
   /** A list waiting for approval let into the feed (src/feedApproval.ts). */
   "list.approve",
+  // An Update held for staff (src/updateReview.ts, 29.11.2026).
+  "list.update_approve",
+  "list.update_refuse",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

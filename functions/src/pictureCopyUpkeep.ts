@@ -460,8 +460,11 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
   // Copies past their limit nothing shows now, and shared copies that no board has shown for a week.
   const sharedUnshown = files.filter((file) => file.name.startsWith(SHARED_COPIES) && !still.has(file.name) &&
     nowMs - (readCopyMeta(file.metadata.metadata as Record<string, unknown> | undefined, file.metadata.timeCreated as string | undefined).copiedAt ?? nowMs) > SHARED_UNSHOWN_MS);
+  // A copy only an Update waiting for staff shows is kept for it (src/updateReview.ts).
+  const waitingNamed = new Set<string>();
+  if (gone.size > 0) for (const doc of (await getFirestore().collection("pendingUpdates").get()).docs) namedPaths(doc.data(), waitingNamed);
   for (const path of gone) {
-    if (still.has(path)) continue;
+    if (still.has(path) || waitingNamed.has(path)) continue;
     await bucket.file(path).delete().catch(() => undefined);
     summary.dropped++;
   }
@@ -477,9 +480,10 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     return at === null ? [] : [{ name: file.name, retiredAt: at }];
   });
   if (retired.length > 0) {
-    const [fresh, started] = await Promise.all([picturedDocs(), getFirestore().collectionGroup("started").get()]);
+    // Updates waiting for staff name their copies too (src/updateReview.ts).
+    const [fresh, started, waiting] = await Promise.all([picturedDocs(), getFirestore().collectionGroup("started").get(), getFirestore().collection("pendingUpdates").get()]);
     const named = new Set<string>();
-    for (const doc of [...fresh, ...started.docs]) namedPaths(doc.data(), named);
+    for (const doc of [...fresh, ...started.docs, ...waiting.docs]) namedPaths(doc.data(), named);
     const remove = retiredToRemove(retired, named, nowMs);
     summary.retiredKept = retired.length - remove.length;
     for (const path of remove) {

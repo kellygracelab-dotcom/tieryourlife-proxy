@@ -11,6 +11,7 @@ import { ERASED_PROPOSER, topicAfterErasure, type TopicStatus } from "./topics";
 import { keepBanPastErasure } from "./banIdentities";
 import { markErased } from "./auth";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
+import { PENDING_UPDATES } from "./updateReview";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -100,13 +101,15 @@ export async function eraseAccount(uid: string): Promise<void> {
   const listIds: string[] = [];
   try {
     for (const doc of published.docs) {
-      gone.push(...(await dropPhotoCopiesOf(doc.id)));
+      gone.push(...(await dropPhotoCopiesOf(doc.id)), ...(await dropWaitingCopiesOf(doc.id)));
       const own = await publishedFilesOf(doc.id);
       await discardPublished(doc.id);
       gone.push(...own);
       listIds.push(doc.id);
       await discardRankingsOf(doc.id);
       await removeWhere(REPORTS, "listId", "==", doc.id);
+      // An Update of it waiting for staff (src/updateReview.ts).
+      await db.collection(PENDING_UPDATES).doc(doc.id).delete();
       await doc.ref.delete();
     }
   } finally {
@@ -210,6 +213,34 @@ async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
       });
       deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom)));
     }
+  }
+  return deleted;
+}
+
+/**
+ * The same for Updates waiting for staff (src/updateReview.ts): the waiting version loses the cards that showed
+ * the photographs, and their files go from its list's folder, so an approval later cannot bring them back.
+ */
+async function dropWaitingCopiesOf(listId: string): Promise<string[]> {
+  const db = getFirestore();
+  const deleted: string[] = [];
+  const waiting = await db.collection(PENDING_UPDATES).where("list.picturesFrom", "array-contains", listId).get();
+  for (const one of waiting.docs) {
+    await db.runTransaction(async (transaction) => {
+      const fresh = await transaction.get(one.ref);
+      if (!fresh.exists) return;
+      const items = fresh.get("list.items");
+      const previews = fresh.get("list.previewImages");
+      const cover = fresh.get("list.coverImageUrl");
+      const without = withoutPhotosFrom({
+        items: Array.isArray(items) ? (items as { imageUrl: string | null }[]) : [],
+        coverImageUrl: typeof cover === "string" ? cover : null,
+        previewImages: Array.isArray(previews) ? previews.filter((url): url is string => typeof url === "string") : [],
+      }, one.id, listId);
+      if (without === null) return;
+      transaction.update(one.ref, { "list.items": without.items, "list.coverImageUrl": without.coverImageUrl, "list.previewImages": without.previewImages });
+    });
+    deleted.push(...(await discardCopiesIn([one.id], listId, getStorage().bucket(), isPhotoCopiedFrom)));
   }
   return deleted;
 }
