@@ -13,7 +13,7 @@ import { CATALOGUE_HOSTS, catalogueSourceOf, outsideName } from "./pictureAttrib
 import { downloadPicture } from "./pictureSearch";
 import { addressOf, foreignCopyOf, safeSearchOrNothing } from "./publishedPictures";
 import { dayKey } from "./quota";
-import { decideSafe, type SafeSearchVerdict, type SafetyRefusal } from "./safety";
+import { decideSafe, onTheEdge, type SafeSearchVerdict, type SafetyRefusal } from "./safety";
 
 // Kept beside each catalogue's attribution; still exported from here.
 export { CATALOGUE_HOSTS, outsideName };
@@ -123,7 +123,14 @@ export interface OutsideTools {
   giveBack(count: number): Promise<void>;
 }
 
-type Copied = { ok: true; copies: Map<string, string | null>; saved: string[] };
+/** A copy made now whose picture passed but is on the edge (`onTheEdge`), with what Vision said. */
+export interface EdgeCopy {
+  address: string;
+  verdict: SafeSearchVerdict;
+}
+
+/** `edges`: the copies made by this call that are on the edge; absent when none is. */
+type Copied = { ok: true; copies: Map<string, string | null>; saved: string[]; edges?: EdgeCopy[] };
 
 export type OutsideCopies =
   /** `dropped`: how many of the addresses copied to null. */
@@ -151,7 +158,7 @@ export async function copyOutside(
 ): Promise<OutsideCopies> {
   if (urls.length === 0) return { ok: true, copies: new Map(), saved: [], dropped: 0 };
   const stop = until ?? AbortSignal.timeout(withinMs);
-  const run: Run = { copies: new Map(urls.flatMap((url) => committed.has(url) ? [[url, committed.get(url)!] as [string, string]] : [])), saved: [], refused: null, fresh: [], next: 0, reserved: false, late: false, nameSuffix };
+  const run: Run = { copies: new Map(urls.flatMap((url) => committed.has(url) ? [[url, committed.get(url)!] as [string, string]] : [])), saved: [], refused: null, edges: [], fresh: [], next: 0, reserved: false, late: false, nameSuffix };
   const timeUp = new Promise<"late">((resolve) => {
     if (stop.aborted) resolve("late");
     else stop.addEventListener("abort", () => resolve("late"), { once: true });
@@ -167,11 +174,14 @@ export async function copyOutside(
     return { ok: false, refused: run.refused };
   }
   const copies = new Map(urls.map((url) => [url, run.copies.get(url) ?? null]));
-  return counted({ ok: true, copies, saved: [...run.saved] });
+  return counted({ ok: true, copies, saved: [...run.saved], edges: [...run.edges] });
 }
 
 function counted(done: Copied): OutsideCopies {
-  return { ...done, dropped: [...done.copies.values()].filter((address) => address === null).length };
+  const kept = new Set(done.copies.values());
+  const edges = (done.edges ?? []).filter((edge) => kept.has(edge.address));
+  const { edges: _all, ...rest } = done;
+  return { ...rest, ...(edges.length > 0 ? { edges } : {}), dropped: [...done.copies.values()].filter((address) => address === null).length };
 }
 
 interface Run {
@@ -179,6 +189,8 @@ interface Run {
   copies: Map<string, string | null>;
   saved: string[];
   refused: { url: string; because: SafetyRefusal } | null;
+  /** Copies saved whose picture is on the edge. */
+  edges: EdgeCopy[];
   fresh: string[];
   next: number;
   reserved: boolean;
@@ -231,7 +243,9 @@ async function copyWithin(
       return null;
     }
     run.saved.push(path);
-    return addressOf(tools.bucket, path);
+    const address = addressOf(tools.bucket, path);
+    if (onTheEdge(verdict) !== null) run.edges.push({ address, verdict });
+    return address;
   };
 
   const worker = async (): Promise<void> => {
@@ -250,7 +264,7 @@ async function copyWithin(
     return { ok: false, refused: run.refused };
   }
   for (const url of run.fresh) if (!run.copies.has(url)) run.copies.set(url, null);
-  return { ok: true, copies: run.copies, saved: run.saved };
+  return { ok: true, copies: run.copies, saved: run.saved, edges: run.edges };
 }
 
 /** Runs [publish]; unless it answers what it wrote, the copies [saved] are removed, whether it answered or threw. */

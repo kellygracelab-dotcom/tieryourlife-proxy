@@ -8,7 +8,7 @@ import { getStorage } from "firebase-admin/storage";
 import { storageMediaUrl } from "./publicMedia";
 import { isAnimated } from "./pictureBytes";
 import { chargeVision } from "./visionBudget";
-import { decideSafe, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
+import { decideSafe, onTheEdge, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
 import { isDemoEmulator, SAFE_VERDICT } from "./emulator";
 
 /** Where a person's own pictures live, readable by them alone. */
@@ -31,7 +31,8 @@ export function addressOf(bucket: string, path: string): string {
 }
 
 export type PictureOutcome =
-  | { id: string; ok: true; address: string }
+  /** `edge`: what Vision said of a photograph looked at now that passed on the edge (`onTheEdge`). */
+  | { id: string; ok: true; address: string; edge?: SafeSearchVerdict }
   | { id: string; ok: false; because: SafetyRefusal }
   /** Gone, unreadable, or never uploaded. The card simply loses its art. */
   | { id: string; ok: false; because: "missing" };
@@ -160,7 +161,7 @@ export async function copyForPublication(
   // Pictures that all fit in one look are saved from the bytes looked at: they are that pinned
   // version already, and a second download would only fetch them again.
   const oneLook = fresh.length <= LOOKING_AT_ONCE;
-  const passed: { id: string; generation: string | number; bytes?: Buffer }[] = [];
+  const passed: { id: string; generation: string | number; bytes?: Buffer; edge?: SafeSearchVerdict }[] = [];
   for (let at = 0; at < fresh.length; at += LOOKING_AT_ONCE) {
     const loaded = await Promise.all(fresh.slice(at, at + LOOKING_AT_ONCE).map((id) => downloadPinned(authorUid, id)));
     for (const one of loaded) if (one.bytes === null) outcomes.push({ id: one.id, ok: false, because: "missing" });
@@ -170,7 +171,9 @@ export async function copyForPublication(
     const verdicts = present.length > 0 ? await lookAt(present.map((one) => one.bytes)) : [];
     present.forEach((one, index) => {
       const decision = decideOwnPicture(one.bytes, verdicts[index] ?? null);
-      if (decision.ok) passed.push({ id: one.id, generation: one.generation, ...(oneLook ? { bytes: one.bytes } : {}) });
+      const verdict = verdicts[index] ?? null;
+      const edge = decision.ok && verdict !== null && onTheEdge(verdict) !== null ? { edge: verdict } : {};
+      if (decision.ok) passed.push({ id: one.id, generation: one.generation, ...(oneLook ? { bytes: one.bytes } : {}), ...edge });
       else outcomes.push({ id: one.id, ok: false, because: decision.because });
     });
     // Nothing is copied while anything is refused: the caller turns the whole publication down, and a
@@ -201,6 +204,7 @@ export async function copyForPublication(
       id: one.id,
       ok: true as const,
       address: addressOf(bucket.name, publishedPath(listId, one.id + nameSuffix)),
+      ...(one.edge ? { edge: one.edge } : {}),
     })),
   ];
 }

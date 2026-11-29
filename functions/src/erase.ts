@@ -11,6 +11,7 @@ import { ERASED_PROPOSER, topicAfterErasure, type TopicStatus } from "./topics";
 import { keepBanPastErasure } from "./banIdentities";
 import { markErased } from "./auth";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
+import { PENDING_UPDATES } from "./updateReview";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -107,6 +108,8 @@ export async function eraseAccount(uid: string): Promise<void> {
       listIds.push(doc.id);
       await discardRankingsOf(doc.id);
       await removeWhere(REPORTS, "listId", "==", doc.id);
+      // An Update of it waiting for staff (src/updateReview.ts).
+      await db.collection(PENDING_UPDATES).doc(doc.id).delete();
       await doc.ref.delete();
     }
   } finally {

@@ -310,6 +310,18 @@ describe("copying pictures from other sites", () => {
     assert.equal(tools.used, 2, "the one never fetched goes back to the day");
   });
 
+  it("names the copies on the edge with what Vision said, and keeps the result as it was when none is (29.11.2026)", async () => {
+    const edgy = "https://pictures.example/edgy.jpg";
+    const racy = { adult: "UNLIKELY" as const, racy: "LIKELY" as const, violence: "VERY_UNLIKELY" as const };
+    const tools = fakeTools({ verdicts: { [edgy]: racy } });
+    const done = await copyOutside(folder, ["https://pictures.example/calm.jpg", edgy], tools, { atOnce: 1 });
+    assert.ok(done.ok);
+    assert.deepEqual(done.edges, [{ address: copyAddress(folder, edgy), verdict: racy }]);
+    const calm = await copyOutside(folder, ["https://pictures.example/calm2.jpg"], fakeTools());
+    assert.ok(calm.ok);
+    assert.equal("edges" in calm, false);
+  });
+
   it("fetches nothing past the account's day", async () => {
     const tools = fakeTools({ left: 1 });
     const done = await copyOutside(folder, [TRACKER, INSIDE], tools);

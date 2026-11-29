@@ -58,6 +58,6 @@ export function waitsOnPublish(on: boolean, newPersonalList: boolean, staff: boo
  * for approval. Its `message` is `COMMUNITY_REVIEW`, for an alert on the logs (the owner's to set up).
  * No names, no text: what kind, and which list.
  */
-export function noteCommunityReview(kind: "report" | "wording" | "approval", listId: string): void {
+export function noteCommunityReview(kind: "report" | "wording" | "approval" | "update", listId: string): void {
   console.log(JSON.stringify({ severity: "NOTICE", message: "COMMUNITY_REVIEW", kind, listId }));
 }

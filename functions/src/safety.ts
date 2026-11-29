@@ -68,3 +68,21 @@ export const PICTURE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export function isPictureId(value: unknown): value is string {
   return typeof value === "string" && PICTURE_ID.test(value);
 }
+
+/**
+ * A picture that passed but sits near a refusal (29.11.2026, update-review BRIEF): one step before each
+ * refusal above. `adult` and `violence` at "possible"; `racy` at "likely", one step laxer as its refusal
+ * is, or every swimsuit and film poster would be held. An Update of a list people can see waits for staff
+ * when a picture new to it is on the edge (src/updateReview.ts); nothing is refused on it.
+ */
+export const EDGE_ADULT_AT: Likelihood = "POSSIBLE";
+export const EDGE_RACY_AT: Likelihood = "LIKELY";
+export const EDGE_VIOLENCE_AT: Likelihood = "POSSIBLE";
+
+/** Which of the three puts a picture on the edge, first by weight; null when none does. UNKNOWN never does. */
+export function onTheEdge(verdict: SafeSearchVerdict): "adult" | "racy" | "violence" | null {
+  if (atLeast(verdict.adult, EDGE_ADULT_AT)) return "adult";
+  if (atLeast(verdict.violence, EDGE_VIOLENCE_AT)) return "violence";
+  if (atLeast(verdict.racy, EDGE_RACY_AT)) return "racy";
+  return null;
+}

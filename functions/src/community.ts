@@ -30,8 +30,9 @@ import {
   realModeration,
   wordsOf,
   type WordingConcern,
+  type WordingVerdict,
 } from "./wording";
-import { isPictureId } from "./safety";
+import { isPictureId, type SafeSearchVerdict } from "./safety";
 import {
   anonymityAfter,
   refusesAnonymity,
@@ -269,7 +270,24 @@ import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search"
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { nextRevision, readBaseRevision, revisionOf, staleBase } from "./listRevision";
+import { nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import {
+  approvalWrite,
+  asAuthorSees,
+  authorMarks,
+  holdsUpdate,
+  mayHoldUpdate,
+  nextRevisionAfter,
+  PENDING_UPDATES,
+  pendingFieldsOf,
+  readPendingUpdate,
+  readRefusedMark,
+  refusalReason,
+  staleForAuthor,
+  whyOf,
+  wordingWithin,
+  type PendingUpdate,
+} from "./updateReview";
 import { catalogueSourceOf, catalogueTitleCredit, manualOf, type CatalogueCredit, type CommonsDetails, type ManualAttribution } from "./pictureAttribution";
 import { FOCUS_RANGE, readFocus, type CoverFocus } from "./coverFocus";
 import { LIST_SOURCE_RULE, readListSource, type ListSource } from "./listSource";
@@ -514,6 +532,10 @@ interface StoredList {
   underReview?: boolean;
   /** Waiting for approval before any feed (src/feedApproval.ts); removed once approved. */
   awaitingApproval?: boolean;
+  /** An Update of it waits for staff in `pendingUpdates/{id}` (src/updateReview.ts); only its author is told. */
+  pendingUpdate?: { revision: number; at?: FirebaseFirestore.Timestamp };
+  /** Why staff refused its last Update, until its author publishes again (src/updateReview.ts). */
+  updateRefused?: { reason: string; at: number; revision: number };
   picturesFrom?: string[];
   /**
    * Somebody looked at this snapshot and left it up, so complaints about it no
@@ -842,7 +864,7 @@ export const lists = onRequest(
         return await routeBans(request.method, segments.slice(1), response, identity);
       }
       if (segments[0] === ADMIN_PATH) {
-        return await routeAdmin(request.method, segments.slice(1), query, response, identity);
+        return await routeAdmin(request.method, segments.slice(1), query, request.body, response, identity);
       }
       if (segments[0] === STATS_PATH && segments.length === 1 && request.method === "POST") {
         return await routeClientStats(request.body, response, identity.uid, platformOf(response));
@@ -2947,12 +2969,16 @@ async function readMine(response: Response, identity: Identity): Promise<void> {
     .get();
 
   const proposals = await proposalsWaitedFor(snapshot.docs);
+  // Its author sees an Update waiting for staff as the list (src/updateReview.ts).
+  const waiting = await pendingUpdatesOf(snapshot.docs.filter((doc) => doc.get("pendingUpdate")).map((doc) => doc.id));
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({
     lists: snapshot.docs.map((doc) => {
-      const data = doc.data() as StoredList;
+      const approved = doc.data() as StoredList;
+      const data = asAuthorSees(approved, waiting.get(doc.id) ?? null);
       return {
         ...toSummary(doc.id, data, identity, identity.isAnonymous ? null : new Set()),
+        ...authorMarks(approved),
         ...ownAuthor(data),
         ...waitingFor(data.proposedSection, proposals),
         ...(typeof data.boardUid === "string" ? { boardUid: data.boardUid } : {}),
@@ -2961,6 +2987,19 @@ async function readMine(response: Response, identity: Identity): Promise<void> {
       };
     }),
   });
+}
+
+/** The Updates waiting for staff of these lists, read in one batch, by list. */
+async function pendingUpdatesOf(listIds: readonly string[]): Promise<Map<string, PendingUpdate>> {
+  if (listIds.length === 0) return new Map();
+  const db = getFirestore();
+  const docs = await db.getAll(...listIds.map((id) => db.collection(PENDING_UPDATES).doc(id)));
+  const found = new Map<string, PendingUpdate>();
+  for (const doc of docs) {
+    const pending = doc.exists ? readPendingUpdate(doc.data()) : null;
+    if (pending !== null) found.set(doc.id, pending);
+  }
+  return found;
 }
 
 /**
@@ -3087,6 +3126,8 @@ async function settleReports(
     auditInBatch(batch, auditEntry(identity.uid, role, "report.takedown", `${PUBLISHED}/${listId}`,
       { ...standing, reports: filed.size }, { removed: true }));
     batch.delete(db.collection(PUBLISHED).doc(listId));
+    // An Update of it waiting for staff goes with it; its copies are in the list's folder.
+    batch.delete(db.collection(PENDING_UPDATES).doc(listId));
     if (topicId !== null) {
       batch.update(db.collection(TOPICS).doc(topicId), { listCount: FieldValue.increment(-1) });
     }
@@ -3120,11 +3161,13 @@ async function readOne(response: Response, identity: Identity, id: string): Prom
     response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
     return;
   }
-  const data = doc.data() as StoredList;
+  const approved = doc.data() as StoredList;
   // Hidden from the feed but open to anyone holding the address would hide it
   // from nobody. The moderator is the exception: the queue sends them here.
   // So is its author, who would otherwise lose their own list on a new device.
-  const own = !identity.isAnonymous && identity.uid === data.authorUid;
+  const own = !identity.isAnonymous && identity.uid === approved.authorUid;
+  // Its author reads an Update waiting for staff as the list; everybody else the approved one (src/updateReview.ts).
+  const data = own && approved.pendingUpdate ? asAuthorSees(approved, (await pendingUpdatesOf([id])).get(id) ?? null) : approved;
   if (data.underReview === true && !own && !(await isModeratorNow(identity))) {
     response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
     return;
@@ -3135,8 +3178,13 @@ async function readOne(response: Response, identity: Identity, id: string): Prom
     : (await getFirestore().collection(FOLLOWS).doc(followId(identity.uid, data.authorUid)).get()).exists;
   const followed = follows === null ? null : new Set(follows ? [data.authorUid] : []);
   response.setHeader("Cache-Control", "no-store");
-  response.status(200).json({
-    ...toSummary(doc.id, data, identity, followed),
+  response.status(200).json({ ...detailOf(doc.id, data, identity, followed), ...(own ? authorMarks(approved) : {}) });
+}
+
+/** A list read whole: its card, its tiers and cards, its revision. */
+function detailOf(id: string, data: StoredList, reader: ListReader | null, followed: ReadonlySet<string> | null) {
+  return {
+    ...toSummary(id, data, reader, followed),
     tiers: data.tiers,
     items: data.items,
     translations: data.translations ?? {},
@@ -3145,7 +3193,7 @@ async function readOne(response: Response, identity: Identity, id: string): Prom
     ...(awaitsApproval(data) ? { awaitingApproval: true } : {}),
     revision: revisionOf(data),
     ...(data.coverAttribution ? { coverAttribution: data.coverAttribution } : {}),
-  });
+  };
 }
 
 /**
@@ -3208,12 +3256,15 @@ async function publish(
     : null;
   // The first reads go together (19.11.2026: one after another they added up);
   // what they say is still answered in this order.
-  const [ban, earlierFromBoard, hold, existing] = await Promise.all([
+  const pendingRef = existingId ? db.collection(PENDING_UPDATES).doc(existingId) : null;
+  const [ban, earlierFromBoard, hold, existing, pendingRead] = await Promise.all([
     readBan(identity),
     fromBoard === null ? Promise.resolve(null) : fromBoard.get(),
     // A list already up is held as well: pouring the withdrawn one into it would otherwise do.
     db.collection(PUBLISH_HOLDS).doc(byline.uid).get(),
     existingId ? collection.doc(existingId).get() : Promise.resolve(null),
+    // An Update of it waiting for staff (src/updateReview.ts, 29.11.2026).
+    pendingRef === null ? Promise.resolve(null) : pendingRef.get(),
   ]);
   // Before anything is written or answered: somebody who may not publish may not
   // replace what they published either, or a ban would last exactly as long
@@ -3239,6 +3290,11 @@ async function publish(
       return;
     }
   }
+  // The list as everybody sees it, and as its author does: an Update of it waiting for staff over it.
+  const approved = previous;
+  const pendingBefore = pendingRead?.exists ? readPendingUpdate(pendingRead.data()) : null;
+  const refusedBefore = readRefusedMark(approved?.updateRefused);
+  if (previous !== null) previous = asAuthorSees(previous, pendingBefore);
   // The revision the client's copy was read at: a list written since (by the
   // house, staff or a script) is not written over with the older copy.
   const baseRevision = readBaseRevision(body);
@@ -3248,8 +3304,8 @@ async function publish(
   }
   // What was sent, so the same Update sent again after a lost answer is known (26.11.2026).
   const sentKey = createHash("sha256").update(JSON.stringify(body ?? null)).digest("hex");
-  if (previous !== null && staleBase(baseRevision, previous)) {
-    if (existingId !== null && sameUpdateAgain(previous, baseRevision, sentKey)) return updatedAlready(response, existingId, previous);
+  if (previous !== null && staleForAuthor(baseRevision, previous, refusedBefore)) {
+    if (existingId !== null && sameUpdateAgain(previous, baseRevision, sentKey)) return updatedAlready(response, existingId, previous, pendingBefore !== null);
     return listChanged(response, revisionOf(previous));
   }
 
@@ -3289,6 +3345,10 @@ async function publish(
   const newPersonalList = existingId === null && byline.speaker === null;
   // A new list of an ordinary account waits for the owner or a moderator before any feed (26.11.2026).
   const waits = newPersonalList && waitsOnPublish(await feedApprovalOn(), true, (await roleOf(identity)) !== null);
+  // An Update of a list people see may wait for staff, on its words and its pictures (src/updateReview.ts).
+  // An author under a publish hold is not: their Update takes the list out of the feed, as before.
+  const holdPossible = existingId !== null && approved !== null && !held && mayHoldUpdate({ on: await feedApprovalOn(), house: byline.speaker !== null, approved });
+  const staffLater: Promise<boolean> = holdPossible ? roleOf(identity).then((role) => role !== null, () => false) : Promise.resolve(true);
   const weeklyLimit = newPersonalList ? readPublicListQuotaLimit(process.env.PUBLIC_LISTS_PER_SEVEN_DAYS) : null;
   const fastQuota = weeklyLimit === null ? null : decidePublicListQuota(
     publicListEvents((await db.collection(PUBLISH_LOCKS).doc(byline.uid).get()).get("publicListEvents")), weeklyLimit, Date.now(),
@@ -3347,9 +3407,10 @@ async function publish(
   // not waited for: the answer is a report about a list, made after the board
   // is stored, because there has to be a list to report.
   const words = wordsOf(decision.draft);
-  const concernLater: Promise<WordingConcern> = byline.speaker === null && words.length >= ENOUGH_TO_JUDGE
-    ? realModeration(words).then((wording) => (wording === null ? "none" : decideWordingConcern(wording)), () => "none" as const)
-    : Promise.resolve("none");
+  const wordingLater: Promise<WordingVerdict | null> = byline.speaker === null && words.length >= ENOUGH_TO_JUDGE
+    ? realModeration(words).catch(() => null)
+    : Promise.resolve(null);
+  const concernLater: Promise<WordingConcern> = wordingLater.then((wording) => (wording === null ? "none" : decideWordingConcern(wording)));
   const previousImages = (previous?.items ?? []).map((item) => {
     const url = (item as { imageUrl?: unknown } | null)?.imageUrl;
     return typeof url === "string" ? url : null;
@@ -3607,13 +3668,29 @@ async function publish(
       return null;
     }
 
+    // Whether this Update waits for staff: its words, asked while the pictures were copied, and the
+    // copies on the edge it shows, new now or carried from the Update that waited before.
+    const shownNames = new Set(publishedNamesIn(target, [...document.items.map((item) => item.imageUrl), document.coverImageUrl, ...document.previewImages]));
+    const newEdges = [
+      ...outcomes.flatMap((one) => (one.ok && one.edge ? [{ address: one.address, verdict: one.edge }] : [])),
+      ...(outside.edges ?? []),
+    ].flatMap((edge) => publishedNamesIn(target, [edge.address]).map((name) => ({ name, verdict: edge.verdict as SafeSearchVerdict | null })));
+    const carried = (pendingBefore?.edgeNames ?? []).filter((name) => !newEdges.some((edge) => edge.name === name)).map((name) => ({
+      name,
+      verdict: (pendingBefore?.why.pictures.find((one) => one.name === name) ?? null) as SafeSearchVerdict | null,
+    }));
+    const edgesShown = [...newEdges, ...carried].filter((edge) => shownNames.has(edge.name));
+    const wording = holdPossible ? await wordingWithin(wordingLater) : null;
+    const holdThis = holdPossible && holdsUpdate({ on: true, staff: await staffLater, house: false, approved: approved!, wording, edgeNames: edgesShown.map((edge) => edge.name) });
+    const why = whyOf(wording, edgesShown);
+
     // One transaction, so a new topic's name is reserved with the topic as a
     // moderator's is, and two claims to one name meet in one document. A name
     // somebody else's topic already holds stays theirs; this one waits beside
     // it, as waiting twins always have, for a moderator to merge.
     let revision = 0;
     // The same Update, written by its first sending: its answer is given again.
-    const writtenBefore: { stored: StoredList | null } = { stored: null };
+    const writtenBefore: { stored: StoredList | null; waiting: boolean } = { stored: null, waiting: false };
     const earlier = await db.runTransaction(async (transaction) => {
       // The same board's first request got here first: its list stands, and this one writes nothing.
       if (fromBoard !== null) {
@@ -3622,15 +3699,21 @@ async function publish(
       }
       // The house's translations stay with a replaced list, as far as it still shows what they translate.
       const current = existingId ? (await transaction.get(collection.doc(existingId))).data() : null;
-      if (existingId && staleBase(baseRevision, current)) {
-        if (current && sameUpdateAgain(current, baseRevision, sentKey)) {
-          writtenBefore.stored = current as StoredList;
+      // The Update waiting now, if any: its author's version of the list (src/updateReview.ts).
+      const pendingNow = pendingRef === null ? null : readPendingUpdate((await transaction.get(pendingRef)).data());
+      const refusedNow = readRefusedMark(current?.updateRefused);
+      const seenNow = current ? asAuthorSees(current, pendingNow) : current;
+      if (existingId && staleForAuthor(baseRevision, seenNow, refusedNow)) {
+        if (seenNow && sameUpdateAgain(seenNow, baseRevision, sentKey)) {
+          writtenBefore.stored = seenNow as StoredList;
+          writtenBefore.waiting = pendingNow !== null;
           return UPDATED_ALREADY;
         }
-        return { changed: revisionOf(current) };
+        return { changed: revisionOf(seenNow) };
       }
-      if (existingId && JSON.stringify(current?.updatedAt ?? null) !== JSON.stringify(previous?.updatedAt ?? null)) return PUBLICATION_CHANGED;
-      if (existingId && revisionOf(current) !== revisionOf(previous)) return PUBLICATION_CHANGED;
+      if (existingId && JSON.stringify(current?.updatedAt ?? null) !== JSON.stringify(approved?.updatedAt ?? null)) return PUBLICATION_CHANGED;
+      if (existingId && revisionOf(current) !== revisionOf(approved)) return PUBLICATION_CHANGED;
+      if (existingId && (pendingNow?.revision ?? null) !== (pendingBefore?.revision ?? null)) return PUBLICATION_CHANGED;
       if (resolved.boardUid) {
         const privateBoard = await transaction.get(db.collection("accounts").doc(identity.uid).collection("boards").doc(resolved.boardUid));
         const known = boardLineage(privateBoard.data());
@@ -3645,10 +3728,28 @@ async function publish(
       const keptTranslations = existingId && byline.speaker !== null
         ? pruneTranslations(current?.translations, translatableStrings(list)).translations
         : null;
-      revision = revisionOf(current) + 1;
+      revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
       const fields = { ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }), revision, sentKey };
-      const write = existingId ? fields : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
-      if (!snapshotFits({ ...current, ...write })) return PUBLISHED_TOO_HEAVY;
+      // A new Update of the author's ends the wait of the one before and any refusal's mark.
+      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
+      // Held, the Update is kept apart and the list is left as it is but for the mark its author sees.
+      const pendingWrite = holdThis && existingId ? (() => {
+        const { list: waiting, cleared } = pendingFieldsOf(document);
+        return {
+          listId: existingId,
+          authorUid: byline.uid,
+          revision,
+          sentKey,
+          approvedRevision: revisionOf(current),
+          list: waiting,
+          cleared,
+          why,
+          edgeNames: edgesShown.map((edge) => edge.name),
+          sawMovedByStaff: current?.movedByStaff ?? null,
+          submittedAt: FieldValue.serverTimestamp(),
+        };
+      })() : null;
+      if (pendingWrite !== null ? !snapshotFits(pendingWrite) : !snapshotFits({ ...current, ...write })) return PUBLISHED_TOO_HEAVY;
       const reserve = topicRef !== null && attachment.kind === "create"
         ? (await topicNameTaken(transaction, attachment.nameLower, null)) === null
         : false;
@@ -3672,9 +3773,10 @@ async function publish(
         }
       }
       // The topics' counts of lists follow the list: off the one it leaves, onto
-      // the one it joins, and a new topic starts at one.
-      const previousTopic = previous?.topicId ?? null;
-      if (previousTopic !== null && previousTopic !== topicId) {
+      // the one it joins, and a new topic starts at one. A held Update moves no
+      // count until it is approved; a topic it proposes starts at none.
+      const previousTopic = approved?.topicId ?? null;
+      if (pendingWrite === null && previousTopic !== null && previousTopic !== topicId) {
         transaction.update(db.collection(TOPICS).doc(previousTopic), { listCount: FieldValue.increment(-1) });
       }
       if (topicRef !== null && attachment.kind === "create") {
@@ -3695,9 +3797,10 @@ async function publish(
           listCount: 1,
           followerCount: 0,
           mergedInto: null,
+          ...(pendingWrite !== null ? { listCount: 0 } : {}),
         });
         if (reserve) reserveTopicName(transaction, attachment.nameLower, topicRef.id);
-      } else if (topicId !== null && topicId !== previousTopic) {
+      } else if (pendingWrite === null && topicId !== null && topicId !== previousTopic) {
         transaction.update(db.collection(TOPICS).doc(topicId), { listCount: FieldValue.increment(1) });
       }
       if (byline.speaker !== null) {
@@ -3705,6 +3808,13 @@ async function publish(
         const what = existingId ? "list.editorial_edit" : "list.editorial_publish";
         auditInTransaction(transaction, auditEntry(identity.uid, byline.speaker, what, `${PUBLISHED}/${target}`, null, { title: list.title, category: document.category }));
       }
+      if (pendingWrite !== null && existingId && pendingRef !== null) {
+        transaction.set(pendingRef, pendingWrite);
+        transaction.set(collection.doc(existingId), { pendingUpdate: { revision, at: FieldValue.serverTimestamp() }, updateRefused: FieldValue.delete() }, { merge: true });
+        return null;
+      }
+      // A clean Update replaces one that waited.
+      if (pendingNow !== null && pendingRef !== null) transaction.delete(pendingRef);
       if (existingId && keptTranslations !== null) {
         // Named fields are written whole, so a translation dropped here does not survive in a merge.
         transaction.set(collection.doc(existingId), write, { mergeFields: Object.keys(write) });
@@ -3726,7 +3836,7 @@ async function publish(
       return null;
     }
     if (earlier === UPDATED_ALREADY) {
-      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored);
+      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting);
       else listChanged(response, revisionOf(writtenBefore.stored ?? undefined));
       return null;
     }
@@ -3752,14 +3862,28 @@ async function publish(
       answerRepeat(response, earlier);
       return null;
     }
-    return { document, topicId, addresses, revision };
+    return { document, topicId, addresses, revision, holdThis };
   });
   if (stored === null) return;
   clock.mark("written");
-  const { document, topicId, addresses, revision } = stored;
+  const { document, topicId, addresses, revision, holdThis } = stored;
+  const dropped = outside.dropped > 0 ? { droppedPictures: outside.dropped } : {};
+  if (holdThis && existingId) {
+    return await answerHeldUpdate(response, {
+      listId: existingId,
+      revision,
+      topicId,
+      underReview: document.underReview,
+      dropped,
+      approved: approved!,
+      replaced: pendingBefore,
+      shown: [...document.items.map((item) => item.imageUrl), document.coverImageUrl, ...document.previewImages],
+      publishHold: held ? () => noteHeld(existingId, document.title, identity, document.anonymous, hold.get("listTitle") as string | undefined) : null,
+      stages: () => clock.stages(),
+    });
+  }
   // Catalogue pictures that had no time to be copied (a slow catalogue) are copied within the quarter of an hour.
   const leftToCopy = catalogueUrls.filter((url) => !catalogue.copies.has(url)).length;
-  const dropped = outside.dropped > 0 ? { droppedPictures: outside.dropped } : {};
   // What follows the write needs nothing from each other, so it goes at once,
   // and all of it is done before the answer: an instance may stop once it has answered.
   const after: Promise<unknown>[] = [
@@ -3770,8 +3894,10 @@ async function publish(
   // The site's small copies of the pictures this revision shows and the one before did not, and its new
   // collage, made before anybody opens it (src/pictureWarm.ts, 28.11.2026). Only queued here; never
   // fails the publication.
-  const cardsBefore = new Set(warmPathsOf(previousImages));
-  const previewsBefore = new Set(warmPathsOf(previous?.previewImages ?? []));
+  // Against what readers saw: an Update that waited before was never warmed.
+  const approvedImages = imagesOf(approved);
+  const cardsBefore = new Set(warmPathsOf(approvedImages));
+  const previewsBefore = new Set(warmPathsOf(approved?.previewImages ?? []));
   after.push(queuePictureWarm({
     listId: target,
     revision,
@@ -3792,16 +3918,20 @@ async function publish(
           ...document.previewImages,
         ]),
       ])],
-      previous: publishedNamesIn(existingId, [
+      // What readers saw and what a waiting Update showed: either may be retired now.
+      previous: [...new Set(publishedNamesIn(existingId, [
         ...previousImages,
         previous?.coverImageUrl,
         ...(previous?.previewImages ?? []),
-      ]),
+        ...approvedImages,
+        approved?.coverImageUrl,
+        ...(approved?.previewImages ?? []),
+      ]))],
       credits: { anonymous: document.anonymous, authorUid: byline.uid, authorName: document.authorName },
     };
     // A new name or a change of anonymity reaches every copy before the answer, as before; the rest
     // follows the answer (src/publishAfter.ts, 26.11.2026), or is done here when it cannot be queued.
-    const bylineChanged = previous === null || isAnonymous(previous) !== document.anonymous || previous.authorName !== document.authorName || previous.authorUid !== byline.uid;
+    const bylineChanged = approved === null || isAnonymous(approved) !== document.anonymous || approved.authorName !== document.authorName || approved.authorUid !== byline.uid;
     if (bylineChanged) after.push(syncCredits(existingId, document.anonymous, byline.uid, document.authorName));
     after.push(queuePublishAfter(job).then((queued) => (queued ? undefined : doPublishAfter(job, {
       readList: async () => ({ revision, names: [] }),
@@ -3842,9 +3972,56 @@ function sameUpdateAgain(stored: { revision?: unknown; sentKey?: unknown }, base
   return baseRevision !== null && stored.sentKey === sentKey && revisionOf(stored) === baseRevision + 1;
 }
 
-/** The answer the Update already written gave: sent again after a lost answer, it is not refused as stale. */
-function updatedAlready(response: Response, id: string, stored: StoredList): void {
-  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision: revisionOf(stored), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}) });
+/**
+ * The answer the Update already written gave: sent again after a lost answer, it is not refused as stale.
+ * [waiting]: it was held for staff, and still is.
+ */
+function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean): void {
+  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision: revisionOf(stored), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
+}
+
+/** The cards' picture addresses of a stored list, one per card (null for none). */
+function imagesOf(list: { items?: unknown[] } | null | undefined): (string | null)[] {
+  return (list?.items ?? []).map((item) => {
+    const url = (item as { imageUrl?: unknown } | null)?.imageUrl;
+    return typeof url === "string" ? url : null;
+  });
+}
+
+/** The copies in `published/{listId}/` a stored list (or a waiting version of it) shows. */
+function shownNamesOf(listId: string, list: { items?: unknown[]; coverImageUrl?: unknown; previewImages?: unknown } | null | undefined): string[] {
+  const previews = Array.isArray(list?.previewImages) ? (list!.previewImages as unknown[]).filter((url): url is string => typeof url === "string") : [];
+  const cover = typeof list?.coverImageUrl === "string" ? list.coverImageUrl : null;
+  return [...new Set(publishedNamesIn(listId, [...imagesOf(list), cover, ...previews]))];
+}
+
+/**
+ * An Update held for staff is answered (src/updateReview.ts): the list is as it was for everybody, and
+ * `updateUnderReview` tells its author. The copies a waiting Update it replaced showed, and nothing shows
+ * now, are retired. Nothing is warmed, credited again or retired from the list until it is approved.
+ */
+async function answerHeldUpdate(response: Response, held: {
+  listId: string;
+  revision: number;
+  topicId: string | null;
+  underReview: boolean;
+  dropped: { droppedPictures?: number };
+  approved: StoredList;
+  replaced: PendingUpdate | null;
+  shown: (string | null)[];
+  publishHold: (() => Promise<void>) | null;
+  stages: () => Record<string, number>;
+}): Promise<void> {
+  const after: Promise<unknown>[] = [held.publishHold === null ? Promise.resolve() : held.publishHold()];
+  if (held.replaced !== null) {
+    const keeping = [...shownNamesOf(held.listId, held.approved), ...publishedNamesIn(held.listId, held.shown)];
+    after.push(retireUnusedPublished(held.listId, keeping, shownNamesOf(held.listId, held.replaced.list as { items?: unknown[] })));
+  }
+  const failed = (await Promise.allSettled(after)).find((one): one is PromiseRejectedResult => one.status === "rejected");
+  if (failed) throw failed.reason;
+  noteCommunityReview("update", held.listId);
+  console.log(`Publish timing ${JSON.stringify({ kind: "held", ...held.stages() })}`);
+  response.status(200).json({ id: held.listId, topicId: held.topicId, underReview: held.underReview, revision: held.revision, ...held.dropped, updateUnderReview: true });
 }
 
 /** A replacement read at an older revision than the list now has: nothing was written. */
@@ -4661,6 +4838,8 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
   }
   const batch = getFirestore().batch();
   batch.delete(doc);
+  // An Update of it waiting for staff goes with it.
+  batch.delete(getFirestore().collection(PENDING_UPDATES).doc(id));
   // Withdrawing is the author's right; coming back as a new list out of sight of the queue is not,
   // whichever board it comes from: a board is one copy away from another.
   if (stored.underReview === true) {
@@ -6034,9 +6213,17 @@ async function routeAdmin(
   method: string,
   rest: string[],
   query: Record<string, unknown>,
+  body: unknown,
   response: Response,
   identity: Identity,
 ): Promise<void> {
+  // Updates waiting for staff (src/updateReview.ts, 29.11.2026).
+  if (rest[0] === UPDATES_PATH) {
+    if (method === "GET" && rest.length === 1) return await readHeldUpdates(response, identity);
+    if (method === "GET" && rest.length === 2) return await readHeldUpdate(response, identity, rest[1]!);
+    if (method === "POST" && rest.length === 3 && rest[2] === "approve") return await approveUpdate(response, identity, rest[1]!, body);
+    if (method === "POST" && rest.length === 3 && rest[2] === "refuse") return await refuseUpdate(response, identity, rest[1]!, body);
+  }
   if (method === "GET" && rest.length === 1 && rest[0] === "counts") {
     return await readAdminCounts(response, identity);
   }
@@ -6063,13 +6250,202 @@ async function readAdminCounts(response: Response, identity: Identity): Promise<
     return;
   }
   const db = getFirestore();
-  const [reports, proposals, approvals] = await Promise.all([
+  const [reports, proposals, approvals, updates] = await Promise.all([
     db.collection(REPORTS).count().get(),
     db.collection(SECTIONS).where("status", "==", "pending").count().get(),
     db.collection(PUBLISHED).where("awaitingApproval", "==", true).count().get(),
+    db.collection(PENDING_UPDATES).count().get(),
   ]);
   response.setHeader("Cache-Control", "no-store");
-  response.status(200).json({ reports: reports.data().count, proposals: proposals.data().count, awaitingApproval: approvals.data().count });
+  response.status(200).json({ reports: reports.data().count, proposals: proposals.data().count, awaitingApproval: approvals.data().count, updatesAwaiting: updates.data().count });
+}
+
+/** `/lists/admin/updates`: the Updates waiting for staff, the longest waiting first (src/updateReview.ts). */
+const UPDATES_PATH = "updates";
+/** Read at once: a queue longer than this is shown by its oldest. */
+const UPDATES_READ = 300;
+
+/** Staff only; null after answering 403. */
+async function staffRole(response: Response, identity: Identity): Promise<"owner" | "moderator" | null> {
+  const role = await roleOf(identity);
+  if (role === null) response.status(403).json({ error: "Not yours", code: "NOT_YOURS" });
+  return role;
+}
+
+/** Epoch ms of a waiting Update's arrival; 0 while the server's time is not yet read back. */
+function submittedAtMs(pending: PendingUpdate): number {
+  return pending.submittedAt?.toMillis?.() ?? 0;
+}
+
+/**
+ * The queue: one row per list, its card as everybody sees it (`before`) and as the waiting Update
+ * would show it (`after`), why it waits, and who sent it (the owner alone is told on a list without a name).
+ */
+async function readHeldUpdates(response: Response, identity: Identity): Promise<void> {
+  const role = await staffRole(response, identity);
+  if (role === null) return;
+  const db = getFirestore();
+  const waiting = await db.collection(PENDING_UPDATES).orderBy("submittedAt", "asc").limit(UPDATES_READ).get();
+  const pending = waiting.docs.map((doc) => readPendingUpdate(doc.data())).filter((one): one is PendingUpdate => one !== null);
+  const lists = pending.length === 0 ? [] : await db.getAll(...pending.map((one) => db.collection(PUBLISHED).doc(one.listId)));
+  const byId = new Map(lists.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data() as StoredList]));
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    updates: pending.flatMap((one) => {
+      const approved = byId.get(one.listId);
+      if (!approved) return [];
+      // The collage is drawn from the list as it is, so the waiting card shows its pictures instead.
+      const { collageUrl: _collage, ...after } = toSummary(one.listId, asAuthorSees(approved, one), identity);
+      return [{
+        id: one.listId,
+        revision: one.revision,
+        submittedAt: submittedAtMs(one),
+        why: one.why,
+        before: toSummary(one.listId, approved, identity),
+        after,
+        publishedBy: publishedByFor(approved, role === "owner"),
+      }];
+    }),
+  });
+}
+
+/** One waiting Update beside the list: both read whole. 404 when the list or its waiting Update is gone. */
+async function readHeldUpdate(response: Response, identity: Identity, listId: string): Promise<void> {
+  const role = await staffRole(response, identity);
+  if (role === null) return;
+  const db = getFirestore();
+  const [listDoc, pendingDoc] = await db.getAll(db.collection(PUBLISHED).doc(listId), db.collection(PENDING_UPDATES).doc(listId));
+  const pending = pendingDoc!.exists ? readPendingUpdate(pendingDoc!.data()) : null;
+  if (!listDoc!.exists || pending === null) {
+    response.status(404).json({ error: "No Update waits for this list", code: "NOT_FOUND" });
+    return;
+  }
+  const approved = listDoc!.data() as StoredList;
+  const { collageUrl: _collage, ...after } = detailOf(listId, asAuthorSees(approved, pending), identity, null);
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    id: listId,
+    revision: pending.revision,
+    submittedAt: submittedAtMs(pending),
+    why: pending.why,
+    before: detailOf(listId, approved, identity, null),
+    after,
+    publishedBy: publishedByFor(approved, role === "owner"),
+  });
+}
+
+/** `revision` in a decision's body: the waiting Update the moderator looked at. Absent: whichever waits. */
+function decidedRevision(body: unknown): number | null | "invalid" {
+  const value = (body as { revision?: unknown } | null)?.revision;
+  if (value === undefined || value === null) return null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : "invalid";
+}
+
+type Decided = { kind: "gone" } | { kind: "none" } | { kind: "changed"; revision: number } | { kind: "done"; current: StoredList; pending: PendingUpdate; revision: number };
+
+function answerUndecided(response: Response, decided: Exclude<Decided, { kind: "done" }>): void {
+  if (decided.kind === "gone") response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  else if (decided.kind === "changed") response.status(409).json({ error: "Its author sent a newer Update. Look at it again.", code: "UPDATE_CHANGED", revision: decided.revision });
+  // Decided already, by this click or another: nothing waits, nothing is done.
+  else response.status(204).send();
+}
+
+/**
+ * Approves the waiting Update: it becomes the list everybody sees, and what an Update leaves for after its
+ * answer follows (credits, retiring the copies it no longer shows, warming its new ones). Staff; a second
+ * click finds nothing waiting and does nothing; a newer Update than the one looked at answers 409.
+ */
+async function approveUpdate(response: Response, identity: Identity, listId: string, body: unknown): Promise<void> {
+  const role = await staffRole(response, identity);
+  if (role === null) return;
+  const looked = decidedRevision(body);
+  if (looked === "invalid") return void response.status(400).json({ error: "Which Update?", code: "INVALID", detail: "revision" });
+  const db = getFirestore();
+  const listRef = db.collection(PUBLISHED).doc(listId);
+  const pendingRef = db.collection(PENDING_UPDATES).doc(listId);
+  const decided = await db.runTransaction(async (transaction): Promise<Decided> => {
+    const [listDoc, pendingDoc] = await transaction.getAll(listRef, pendingRef);
+    if (!listDoc!.exists) return { kind: "gone" };
+    const pending = pendingDoc!.exists ? readPendingUpdate(pendingDoc!.data()) : null;
+    if (pending === null) return { kind: "none" };
+    if (looked !== null && looked !== pending.revision) return { kind: "changed", revision: pending.revision };
+    const current = listDoc!.data() as StoredList;
+    const write = approvalWrite(current as unknown as Record<string, unknown>, pending);
+    // The topics' counts follow the list now; a topic removed meanwhile has no count to move.
+    const topicBefore = current.topicId ?? null;
+    const topicAfter = typeof write.topicId === "string" ? write.topicId : null;
+    const moves = topicBefore === topicAfter ? [] : [[topicBefore, -1], [topicAfter, 1]].filter((one): one is [string, number] => one[0] !== null);
+    const topics = moves.length === 0 ? [] : await transaction.getAll(...moves.map(([id]) => db.collection(TOPICS).doc(id)));
+    topics.forEach((topic, at) => {
+      if (topic.exists) transaction.update(topic.ref, { listCount: FieldValue.increment(moves[at]![1]) });
+    });
+    transaction.set(listRef, write, { merge: true });
+    transaction.delete(pendingRef);
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_approve", `${PUBLISHED}/${listId}`, { revision: revisionOf(current) }, { revision: write.revision as number }));
+    return { kind: "done", current, pending, revision: write.revision as number };
+  });
+  if (decided.kind !== "done") return answerUndecided(response, decided);
+
+  // What an Update leaves for after its answer, now that readers see it (as in `publish`).
+  const { current, pending, revision } = decided;
+  const shown = asAuthorSees(current, pending);
+  const job: PublishAfterJob = {
+    listId,
+    revision,
+    keep: shownNamesOf(listId, shown),
+    previous: shownNamesOf(listId, current),
+    credits: { anonymous: shown.anonymous === true, authorUid: shown.authorUid, authorName: shown.authorName },
+  };
+  const cardsBefore = new Set(warmPathsOf(imagesOf(current)));
+  const previewsBefore = new Set(warmPathsOf(current.previewImages ?? []));
+  const after: Promise<unknown>[] = [
+    queuePublishAfter(job).then((queued) => (queued ? undefined : doPublishAfter(job, {
+      readList: async () => ({ revision, names: [] }),
+      syncCredits: (id, anonymous, authorUid, authorName) => syncCredits(id, anonymous, authorUid, authorName),
+      retire: (id, keeping, candidates) => retireUnusedPublished(id, keeping, candidates),
+    }))),
+    queuePictureWarm({
+      listId,
+      revision,
+      cards: warmPathsOf(imagesOf(shown)).filter((path) => !cardsBefore.has(path)),
+      previews: warmPathsOf(shown.previewImages ?? []).filter((path) => !previewsBefore.has(path)),
+    }),
+  ];
+  const failed = (await Promise.allSettled(after)).find((one): one is PromiseRejectedResult => one.status === "rejected");
+  if (failed) throw failed.reason;
+  response.status(204).send();
+}
+
+/**
+ * Refuses the waiting Update: it is dropped, the list stays as everybody saw it, and its author is told
+ * `reason` (1-500 characters) on the list until they publish again. Their board stays theirs. The copies only
+ * the waiting Update showed are retired. Staff; a second click does nothing; a newer Update answers 409.
+ */
+async function refuseUpdate(response: Response, identity: Identity, listId: string, body: unknown): Promise<void> {
+  const role = await staffRole(response, identity);
+  if (role === null) return;
+  const reason = refusalReason(body);
+  if (reason === null) return void response.status(400).json({ error: "Say why, in at most 500 characters", code: "INVALID", detail: "reason" });
+  const looked = decidedRevision(body);
+  if (looked === "invalid") return void response.status(400).json({ error: "Which Update?", code: "INVALID", detail: "revision" });
+  const db = getFirestore();
+  const listRef = db.collection(PUBLISHED).doc(listId);
+  const pendingRef = db.collection(PENDING_UPDATES).doc(listId);
+  const decided = await db.runTransaction(async (transaction): Promise<Decided> => {
+    const [listDoc, pendingDoc] = await transaction.getAll(listRef, pendingRef);
+    if (!listDoc!.exists) return { kind: "gone" };
+    const pending = pendingDoc!.exists ? readPendingUpdate(pendingDoc!.data()) : null;
+    if (pending === null) return { kind: "none" };
+    if (looked !== null && looked !== pending.revision) return { kind: "changed", revision: pending.revision };
+    const current = listDoc!.data() as StoredList;
+    transaction.delete(pendingRef);
+    transaction.set(listRef, { pendingUpdate: FieldValue.delete(), updateRefused: { reason, at: Date.now(), revision: pending.revision } }, { merge: true });
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_refuse", `${PUBLISHED}/${listId}`, { revision: pending.revision }, { reason }));
+    return { kind: "done", current, pending, revision: revisionOf(current) };
+  });
+  if (decided.kind !== "done") return answerUndecided(response, decided);
+  await retireUnusedPublished(listId, shownNamesOf(listId, decided.current), shownNamesOf(listId, decided.pending.list as { items?: unknown[] }));
+  response.status(204).send();
 }
 
 /** The queue of lists waiting for approval (26.11.2026): staff, the longest waiting first. */

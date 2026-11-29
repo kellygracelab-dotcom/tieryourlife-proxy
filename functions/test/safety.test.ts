@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   decideSafe,
   isPictureId,
+  onTheEdge,
   MAX_OWN_PICTURES_PER_LIST,
   type Likelihood,
 } from "../src/safety";
@@ -76,5 +77,22 @@ describe("MAX_OWN_PICTURES_PER_LIST", () => {
   // Far past a hand-assembled board, and short of a bill.
   it("is far enough past any real board", () => {
     assert.equal(MAX_OWN_PICTURES_PER_LIST, 200);
+  });
+});
+
+describe("onTheEdge (29.11.2026)", () => {
+  it("is one step below each refusal: adult and violence at possible, racy at likely", () => {
+    assert.equal(onTheEdge(verdict("POSSIBLE")), "adult");
+    assert.equal(onTheEdge(verdict("UNLIKELY", "POSSIBLE")), null, "a swimsuit or a poster is not held");
+    assert.equal(onTheEdge(verdict("UNLIKELY", "LIKELY")), "racy");
+    assert.equal(onTheEdge(verdict("UNLIKELY", "VERY_UNLIKELY", "POSSIBLE")), "violence");
+    assert.equal(onTheEdge(verdict("UNLIKELY", "UNLIKELY", "UNLIKELY")), null);
+    assert.equal(onTheEdge(verdict("UNKNOWN", "UNKNOWN", "UNKNOWN")), null, "Vision unsure holds nothing");
+  });
+
+  it("passes everything on the edge that decideSafe passes", () => {
+    const edge = verdict("POSSIBLE", "LIKELY", "POSSIBLE");
+    assert.deepEqual(decideSafe(edge), { ok: true });
+    assert.equal(onTheEdge(edge), "adult");
   });
 });

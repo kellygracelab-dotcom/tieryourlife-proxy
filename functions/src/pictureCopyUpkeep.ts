@@ -477,9 +477,10 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     return at === null ? [] : [{ name: file.name, retiredAt: at }];
   });
   if (retired.length > 0) {
-    const [fresh, started] = await Promise.all([picturedDocs(), getFirestore().collectionGroup("started").get()]);
+    // Updates waiting for staff name their copies too (src/updateReview.ts).
+    const [fresh, started, waiting] = await Promise.all([picturedDocs(), getFirestore().collectionGroup("started").get(), getFirestore().collection("pendingUpdates").get()]);
     const named = new Set<string>();
-    for (const doc of [...fresh, ...started.docs]) namedPaths(doc.data(), named);
+    for (const doc of [...fresh, ...started.docs, ...waiting.docs]) namedPaths(doc.data(), named);
     const remove = retiredToRemove(retired, named, nowMs);
     summary.retiredKept = retired.length - remove.length;
     for (const path of remove) {

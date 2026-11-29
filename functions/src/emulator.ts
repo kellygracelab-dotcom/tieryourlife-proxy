@@ -37,6 +37,10 @@ export const SAFE_VERDICT: SafeSearchVerdict = { adult: "VERY_UNLIKELY", racy: "
 /** The classifier finding nothing to queue. */
 export const CALM_WORDS: WordingVerdict = { sexual: 0, derogatory: 0, profanity: 0 };
 
+/** Words the demo classifier scores as worth a look (src/updateReview.ts), so the e2e can hold an Update. */
+export const E2E_WORTH_A_LOOK = "e2e-worth-a-look";
+export const E2E_WORDS_WORTH_A_LOOK: WordingVerdict = { sexual: 0.7, derogatory: 0, profanity: 0 };
+
 /** TMDB's answer to a search that found nothing. */
 export const EMPTY_TMDB_SEARCH = { page: 1, results: [], total_pages: 0, total_results: 0 };
 
