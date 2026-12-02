@@ -10,7 +10,7 @@ import { before, describe, it } from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
-import { E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
+import { E2E_ERASED_DURING_WRITE, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
 import { decideStore, MAX_BOARD_BYTES, MAX_PLAY_HISTORY } from "../src/sync";
 import { FUNCTIONS, PROJECT, assertEmulatorsOnly, call, identity, passwordAccount, ownerToken, seed } from "./seed-e2e";
 
@@ -361,6 +361,52 @@ describe("the proxy under the demo emulators", () => {
     assert.equal(again.body.revision, updated.body.revision, "nothing written again");
     const other = await call(author, "POST", `/lists/${first.body.id}`, { ...update, title: "Something else" });
     assert.equal(other.status, 409, "a different Update read at the old revision is still refused");
+  });
+
+  it("writes nothing of an account erased after its sign-in was checked: a new list, an Update, a ranking, and their copies (Codex audit B01, 03.12.2026)", async () => {
+    const app = initializeApp({ projectId: PROJECT }, "smoke-erased-during-write");
+    const db = getFirestore(app);
+    const bucket = getStorage(app).bucket(`${PROJECT}.appspot.com`);
+    const uidOf = (token: string) => (JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")) as { user_id: string }).user_id;
+    const copiesOf = async (pictureId: string) => (await bucket.getFiles({ prefix: "published/" }))[0].map((file) => file.name).filter((name) => name.includes(`/${pictureId}`));
+    const keep = async (token: string, name: string) => {
+      const kept = await call(token, "POST", "/lists/pictures/keep", { url: `https://example.invalid/${name}.png` });
+      assert.equal(kept.status, 200, JSON.stringify(kept));
+      return String(kept.body.pictureId);
+    };
+    const erased = (answer: { status: number; body: Record<string, unknown> }) => assert.deepEqual([answer.status, answer.body.code], [401, "ACCOUNT_ERASED"], JSON.stringify(answer));
+
+    // A new list: refused in its write, nothing stored, its copy gone; asked again, refused at the door.
+    const newcomer = await newAuthor("erased-new");
+    const newPhoto = await keep(newcomer, "erased-new");
+    const newBody = { title: `New list ${E2E_ERASED_DURING_WRITE}`, category: "film_tv", tiers: [TIER], items: [{ title: "Photo", pictureId: newPhoto, tierIndex: 0 }] };
+    erased(await call(newcomer, "POST", "/lists", newBody));
+    assert.equal((await db.collection("publishedLists").where("authorUid", "==", uidOf(newcomer)).get()).size, 0);
+    assert.deepEqual(await copiesOf(newPhoto), []);
+    erased(await call(newcomer, "POST", "/lists", { ...newBody, title: "New list, again" }));
+    assert.equal((await db.collection("publishedLists").where("authorUid", "==", uidOf(newcomer)).get()).size, 0);
+
+    // An Update of a list already there: the list stays as it was, the Update's copy is gone.
+    const updater = await newAuthor("erased-update");
+    const listBody = { title: "Listed before the erasure", category: "film_tv", tiers: [TIER], items: [{ title: "Typed", tierIndex: 0 }] };
+    const listed = await call(updater, "POST", "/lists", listBody);
+    assert.equal(listed.status, 201, JSON.stringify(listed));
+    const updatePhoto = await keep(updater, "erased-update");
+    erased(await call(updater, "POST", `/lists/${listed.body.id}`, { ...listBody, title: `Updated ${E2E_ERASED_DURING_WRITE}`, items: [{ title: "Photo", pictureId: updatePhoto, tierIndex: 0 }], baseRevision: listed.body.revision }));
+    const after = (await db.collection("publishedLists").doc(String(listed.body.id)).get()).data() ?? {};
+    assert.deepEqual([after.title, after.revision], [listBody.title, listed.body.revision]);
+    assert.equal((await db.collection("pendingUpdates").doc(String(listed.body.id)).get()).exists, false);
+    assert.deepEqual(await copiesOf(updatePhoto), []);
+
+    // A ranking with a card of the reader's own: no ranking, no count, no folder.
+    const source = await call(await newAuthor("erased-source"), "POST", "/lists", { title: "Somebody else's list", category: "film_tv", tiers: [TIER], items: [{ title: "One", tierIndex: 0 }] });
+    assert.equal(source.status, 201, JSON.stringify(source));
+    const reader = await newAuthor("erased-reader");
+    const addedPhoto = await keep(reader, "erased-ranking");
+    erased(await call(reader, "PUT", `/lists/${source.body.id}/rankings/mine`, { tierLabels: ["S"], rows: [[0, 1]], addedCards: [{ title: `Added ${E2E_ERASED_DURING_WRITE}`, pictureId: addedPhoto }] }));
+    assert.equal((await db.collection("rankings").doc(`${source.body.id}_${uidOf(reader)}`).get()).exists, false);
+    assert.equal(((await db.collection("publishedLists").doc(String(source.body.id)).get()).data() ?? {}).rankingCount, 0);
+    assert.deepEqual((await bucket.getFiles({ prefix: `published/ranking-${source.body.id}_${uidOf(reader)}/` }))[0].map((file) => file.name), []);
   });
 
   it("counts a publication and its removal in its section at once, not after the counts' ten minutes", async () => {
