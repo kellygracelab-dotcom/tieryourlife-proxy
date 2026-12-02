@@ -61,9 +61,32 @@ interface AccountSweep {
   keptAtLimit: number;
 }
 
-async function sweepAccount(
-  bucket: ReturnType<ReturnType<typeof getStorage>["bucket"]>,
-  db: FirebaseFirestore.Firestore,
+/** What sweeping one account needs of the bucket: its files, each one's metadata, marking and deletion. */
+type SweptBucket = { getFiles(options: { prefix: string }): Promise<[SweptFile[], ...unknown[]]> };
+interface SweptFile {
+  name: string;
+  metadata: { timeCreated?: string; metadata?: Record<string, unknown> | null };
+  setMetadata(metadata: { metadata: Record<string, string | null> }): Promise<unknown>;
+  delete(): Promise<unknown>;
+}
+type SweptDb = Pick<FirebaseFirestore.Firestore, "collection">;
+
+/** The account's boards as they are now: the picture ids they name, and whether it keeps as many as it may. */
+async function boardsNaming(db: SweptDb, uid: string): Promise<{ referenced: Set<string>; atLimit: boolean }> {
+  const boards = await db.collection("accounts").doc(uid).collection("boards").get();
+  const referenced = new Set<string>();
+  let live = 0;
+  boards.forEach((board) => {
+    if (board.get("deleted") !== true) live++;
+    picturesOfBoard(board.data(), uid).forEach((id) => referenced.add(id));
+  });
+  // Every board the account may keep is kept, so any further ones live only on its devices (20.11.2026).
+  return { referenced, atLimit: live >= MAX_BOARDS_PER_ACCOUNT };
+}
+
+export async function sweepAccount(
+  bucket: SweptBucket,
+  db: SweptDb,
   uid: string,
   nowMs: number,
 ): Promise<AccountSweep> {
@@ -74,15 +97,7 @@ async function sweepAccount(
     return done;
   }
 
-  const boards = await db.collection("accounts").doc(uid).collection("boards").get();
-  const referenced = new Set<string>();
-  let live = 0;
-  boards.forEach((board) => {
-    if (board.get("deleted") !== true) live++;
-    picturesOfBoard(board.data(), uid).forEach((id) => referenced.add(id));
-  });
-  // Every board the account may keep is kept, so any further ones live only on its devices (20.11.2026).
-  const atLimit = live >= MAX_BOARDS_PER_ACCOUNT;
+  const { referenced, atLimit } = await boardsNaming(db, uid);
 
   const stored: StoredPicture[] = files.map((file) => ({
     id: file.name.slice(prefix.length),
@@ -90,6 +105,15 @@ async function sweepAccount(
     retiredAtMs: retiredAtOf((file.metadata.metadata ?? null) as Record<string, unknown> | null),
   }));
   const decision = decideSweep(stored, referenced, nowMs, atLimit);
+  // The boards read again right before anything is deleted (B08, 03.12.2026): the listing and the marking
+  // take a while, and a board saved meanwhile (one restored from the trash, a device catching up) may name
+  // a picture again. Such a one is named again, not deleted; at the limit now, nothing goes.
+  if (decision.remove.length > 0) {
+    const now = await boardsNaming(db, uid);
+    const namedAgain = decision.remove.filter((id) => now.referenced.has(id));
+    decision.unretire.push(...namedAgain);
+    decision.remove = now.atLimit ? [] : decision.remove.filter((id) => !now.referenced.has(id));
+  }
   if (atLimit) done.keptAtLimit = stored.filter((picture) => picture.retiredAtMs !== null && !referenced.has(picture.id)).length;
 
   const byId = new Map(files.map((file) => [file.name.slice(prefix.length), file]));
