@@ -4516,27 +4516,30 @@ function toRanking(data: StoredRanking, viewer: { mine: boolean; likedByMe: bool
  * website's visitors' rankings, which have no account behind them, are left
  * out before anything is counted, so nothing about them reaches a cursor.
  */
-async function readRankings(response: Response, identity: Identity, listId: string, after: string | null, withAuthor: boolean): Promise<void> {
+export async function readRankings(response: Response, identity: Identity, listId: string, after: string | null, withAuthor: boolean): Promise<void> {
   const db = getFirestore();
   const cursor = after === null ? null : readLikeCursor(after);
   if (after !== null && cursor === null) {
     response.status(409).json({ error: "That page is gone", code: "CURSOR_GONE" });
     return;
   }
-  let author: ReturnType<typeof authorRanking> | null = null;
-  if (withAuthor && after === null) {
-    const doc = readTakenFrom(listId) === null ? null : await db.collection(PUBLISHED).doc(listId).get();
-    const data = doc?.exists ? (doc.data() as StoredList) : null;
-    // A hidden list is as hidden here as when it is opened (`readOne`).
-    const own = data !== null && !identity.isAnonymous && identity.uid === data.authorUid;
-    if (data === null || (data.underReview === true && !own && !(await isModeratorNow(identity)))) {
-      response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
-      return;
-    }
-    author = authorRanking(data, data.updatedAt?.toMillis() ?? 0, identity);
-  }
   const collection = db.collection(RANKINGS);
-  const placed = await collection.where("listId", "==", listId).orderBy("updatedAt", "desc").select("uid", "likeCount", "updatedAt").limit(MAX_RANKINGS_ORDERED).get();
+  // The list is read for every page, first or next, with its author or
+  // without: a hidden list's rankings are as hidden as the list is when it is
+  // opened (`readOne`), and a list that is gone has none (B03, 03.12.2026).
+  // Both reads go together; nothing of the rankings is sent before the list is known.
+  const [doc, placed] = await Promise.all([
+    readTakenFrom(listId) === null ? Promise.resolve(null) : db.collection(PUBLISHED).doc(listId).get(),
+    collection.where("listId", "==", listId).orderBy("updatedAt", "desc").select("uid", "likeCount", "updatedAt").limit(MAX_RANKINGS_ORDERED).get(),
+  ]);
+  const data = doc?.exists ? (doc.data() as StoredList) : null;
+  const own = data !== null && !identity.isAnonymous && identity.uid === data.authorUid;
+  if (data === null || (data.underReview === true && !own && !(await isModeratorNow(identity)))) {
+    response.setHeader("Cache-Control", "no-store");
+    response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+    return;
+  }
+  const author = withAuthor && after === null ? authorRanking(data, data.updatedAt?.toMillis() ?? 0, identity) : null;
   const keys: RankingKey[] = placed.docs.filter((doc) => isOwnedRanking(doc.data())).map((doc) => {
     const at = doc.get("updatedAt") as Timestamp | undefined;
     return { id: doc.id, likeCount: readLikeCount(doc.get("likeCount")), seconds: at?.seconds ?? 0, nanoseconds: at?.nanoseconds ?? 0 };

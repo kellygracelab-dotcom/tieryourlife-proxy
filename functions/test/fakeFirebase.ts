@@ -89,15 +89,20 @@ export class FakeQuery {
     private readonly path: string,
     private readonly filters: Filter[] = [],
     private readonly max: number = Infinity,
+    private readonly order: { field: string; direction: "asc" | "desc" } | null = null,
   ) {}
   doc(id?: string): FakeDoc {
     return new FakeDoc(this.db, `${this.path}/${id ?? `auto${++this.db.autoIds}`}`);
   }
   where(field: string, op: string, value: unknown): FakeQuery {
-    return new FakeQuery(this.db, this.path, [...this.filters, { field, op, value }], this.max);
+    return new FakeQuery(this.db, this.path, [...this.filters, { field, op, value }], this.max, this.order);
   }
   limit(max: number): FakeQuery {
-    return new FakeQuery(this.db, this.path, this.filters, max);
+    return new FakeQuery(this.db, this.path, this.filters, max, this.order);
+  }
+  /** Ordered by one field (numbers, or anything with `toMillis`), ties by path as before. */
+  orderBy(field: string, direction: "asc" | "desc" = "asc"): FakeQuery {
+    return new FakeQuery(this.db, this.path, this.filters, this.max, { field, direction });
   }
   select(): FakeQuery {
     return this;
@@ -108,9 +113,18 @@ export class FakeQuery {
       .sort()
       .map((path) => this.db.snapshot(new FakeDoc(this.db, path)))
       .filter((doc) => this.filters.every((filter) => matches(doc.get(filter.field), filter)))
+      .sort((a, b) => {
+        if (this.order === null) return 0;
+        const at = (doc: FakeSnapshot) => millisOf(doc.get(this.order!.field)) ?? -Infinity;
+        return this.order.direction === "desc" ? at(b) - at(a) : at(a) - at(b);
+      })
       .slice(0, this.max);
     return { docs, empty: docs.length === 0, size: docs.length };
   }
+}
+
+function millisOf(value: unknown): number | undefined {
+  return typeof value === "number" ? value : (value as { toMillis?: () => number } | undefined)?.toMillis?.();
 }
 
 function matches(actual: unknown, filter: Filter): boolean {
