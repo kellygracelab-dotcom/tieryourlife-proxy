@@ -16,6 +16,7 @@ import { notePurge, publishedFilesOf, realPurgeNoteTools, realTakedownPictureToo
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
+import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
 import { claimListSlot } from "./publishLimit";
@@ -854,6 +855,13 @@ export const lists = onRequest(
       return void response.status(400).json({ error: `Search for at most ${MAX_QUERY_SENT} characters`, code: "QUERY_TOO_LONG" });
     }
     if (movesLists(request.method, segments, verb, makingAFace || aboutAnAuthor)) noteSectionCountsAfter(response);
+    // The rules for public content, once they are required (src/rulesConsent.ts): an account that has not
+    // accepted the ones in force posts nothing others see. Guests are refused by each route as before.
+    const forRules = await rulesRefusal(identity, request.method, segments, () => isModeratorNow(identity));
+    if (forRules !== null) {
+      response.setHeader("Cache-Control", "no-store");
+      return void response.status(403).json(forRules);
+    }
 
     try {
       // Topics and moderators have their own small trees of paths.

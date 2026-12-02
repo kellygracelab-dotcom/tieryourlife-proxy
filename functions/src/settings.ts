@@ -15,6 +15,7 @@ import type { Response } from "express";
 import { ERASED_ACCOUNTS, type Identity } from "./auth";
 import { changedAtOf, nextVersion } from "./started";
 import { finishRemoval, readPhotoSlot, type PhotoSlot } from "./facePhoto";
+import { acceptedNow, readAcceptance, readRulesAcceptance, rulesOf, rulesRequired, rulesWire, RULES_VERSION } from "./rulesConsent";
 
 export const SETTINGS_PATH = "settings";
 export const SETTINGS_COLLECTION = "settings";
@@ -89,15 +90,50 @@ export async function settingsRoute(
   }
   if (segments.length === 1) {
     if (request.method !== "GET") return void response.status(405).json({ error: "Use GET" });
-    const doc = await appearanceOf(identity.uid).get();
+    const [doc, accepted, required] = await Promise.all([appearanceOf(identity.uid).get(), readRulesAcceptance(identity.uid), rulesRequired()]);
     // A removed photo past Undo's window goes as it is read; the daily sweep takes the rest.
     if (doc.exists) await finishRemoval(identity.uid, doc.get("removedPhoto")).catch((error) => console.warn("Removed photo not finished", error));
     response.setHeader("Cache-Control", "no-store");
-    return void response.status(200).json(settingsWire(doc.exists ? (doc.data() as AppearanceDocument) : null));
+    // `rules` since 03.12.2026 (src/rulesConsent.ts); a client that does not know it reads the rest as before.
+    return void response.status(200).json({ ...settingsWire(doc.exists ? (doc.data() as AppearanceDocument) : null), rules: rulesWire(accepted, required) });
+  }
+  if (segments.length === 2 && segments[1] === "rules") {
+    if (request.method !== "PUT") return void response.status(405).json({ error: "Use PUT" });
+    return await acceptRules(response, identity, request.body);
   }
   if (segments.length !== 2 || segments[1] !== "colour") return void response.status(404).json({ error: "No such setting", code: "NOT_FOUND" });
   if (request.method !== "PUT") return void response.status(405).json({ error: "Use PUT" });
   await writeColour(response, identity, request.body);
+}
+
+/**
+ * The account accepts the rules in force (src/rulesConsent.ts). The version it was shown is sent, so an
+ * acceptance of words that changed meanwhile is not taken for the new ones. Accepting again keeps the
+ * first time.
+ */
+async function acceptRules(response: Response, identity: Identity, body: unknown): Promise<void> {
+  const version = (body as { version?: unknown } | null)?.version;
+  if (typeof version !== "string" || version.length === 0 || version.length > 40) {
+    return void response.status(400).json({ error: "Which rules?", code: "INVALID", detail: "version" });
+  }
+  const required = await rulesRequired();
+  const db = getFirestore();
+  const ref = rulesOf(identity.uid);
+  const answer = await db.runTransaction(async (transaction): Promise<{ status: number; body: object }> => {
+    if ((await transaction.get(db.collection(ERASED_ACCOUNTS).doc(identity.uid))).exists) {
+      return { status: 401, body: { error: "This account was deleted", code: "ACCOUNT_ERASED" } };
+    }
+    const stored = readAcceptance((await transaction.get(ref)).data());
+    if (version !== RULES_VERSION) {
+      return { status: 409, body: { error: "The rules changed; show them again", code: "RULES_CHANGED", rules: rulesWire(stored, required) } };
+    }
+    if (acceptedNow(stored)) return { status: 200, body: rulesWire(stored, required) };
+    const accepted = { version: RULES_VERSION, acceptedAt: Date.now() };
+    transaction.set(ref, accepted);
+    return { status: 200, body: rulesWire(accepted, required) };
+  });
+  response.setHeader("Cache-Control", "no-store");
+  response.status(answer.status).json(answer.body);
 }
 
 async function writeColour(response: Response, identity: Identity, body: unknown): Promise<void> {
