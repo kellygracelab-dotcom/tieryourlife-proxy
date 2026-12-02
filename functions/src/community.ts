@@ -16,6 +16,7 @@ import { notePurge, publishedFilesOf, realPurgeNoteTools, realTakedownPictureToo
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
+import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
 import { claimListSlot } from "./publishLimit";
@@ -158,7 +159,7 @@ import {
   type LikeRefusal,
   type RankingKey,
 } from "./rankingLikes";
-import { discardRankingFolder, discardRankingRemains, discardRankingsOf } from "./rankingRemains";
+import { discardRankingRemains, discardRankingsOf } from "./rankingRemains";
 import {
   ACTIVITY_WINDOW_MS,
   answerFor,
@@ -857,6 +858,13 @@ export const lists = onRequest(
       return void response.status(400).json({ error: `Search for at most ${MAX_QUERY_SENT} characters`, code: "QUERY_TOO_LONG" });
     }
     if (movesLists(request.method, segments, verb, makingAFace || aboutAnAuthor)) noteSectionCountsAfter(response);
+    // The rules for public content, once they are required (src/rulesConsent.ts): an account that has not
+    // accepted the ones in force posts nothing others see. Guests are refused by each route as before.
+    const forRules = await rulesRefusal(identity, request.method, segments, () => isModeratorNow(identity));
+    if (forRules !== null) {
+      response.setHeader("Cache-Control", "no-store");
+      return void response.status(403).json(forRules);
+    }
 
     try {
       // Topics and moderators have their own small trees of paths.
@@ -4195,7 +4203,7 @@ async function rank(
   const list = db.collection(PUBLISHED).doc(listId);
   const ranking = db.collection(RANKINGS).doc(`${listId}_${identity.uid}`);
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
-  let hadAdded = false;
+  let shownBefore: string[] = [];
   const outcome = await db.runTransaction(async (transaction) => {
     const [source, existing] = await Promise.all([transaction.get(list), transaction.get(ranking)]);
     if (boardUid) {
@@ -4209,8 +4217,8 @@ async function rank(
     if (baseline === null) return "changed";
     const rows = rankingRowsOver(baseline.items, draft.items, draft.tiers.length);
     if (rows === null) return "invalid";
-    // The list's own cards only: cards added earlier go, and their copies after.
-    hadAdded = Array.isArray(existing.get("addedCards"));
+    // The list's own cards only: cards added earlier go, and their copies are retired after.
+    shownBefore = addedCardUrls(existing.get("addedCards"));
     transaction.set(ranking, {
       listId,
       uid: identity.uid,
@@ -4230,7 +4238,12 @@ async function rank(
     return "saved";
   });
   if (outcome !== "saved") return publicationRefused(response, outcome === "changed" ? { code: "LIST_CHANGED" } : { code: "INVALID", detail: "sourceIndex" });
-  if (hadAdded) await discardRankingFolder(ranking.id);
+  // Retired, not deleted (B20, 03.12.2026): boards and Continue entries that copied the ranking may still
+  // show them. The daily upkeep deletes each 30 days on, once nothing names it (CONTRACT.md, "Copies a list stops showing").
+  if (shownBefore.length > 0) {
+    const folderId = rankingFolderOf(ranking.id);
+    await retireUnusedPublished(folderId, [], publishedNamesIn(folderId, shownBefore));
+  }
   response.status(200).json({ id: listId, ranking: true });
 }
 
