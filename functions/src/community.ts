@@ -4,6 +4,7 @@ import { copySwitches } from "./pictureCopies";
 import { removeUploadedPhoto, restoreUploadedPhoto, slotAfterFace, UNDO_WINDOW_MS } from "./facePhoto";
 import { onRequest } from "firebase-functions/v2/https";
 import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import { getAuth } from "firebase-admin/auth";
 import type { Response } from "express";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -13,8 +14,8 @@ import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { notePurge, publishedFilesOf, realPurgeNoteTools, realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
-import { isDemoEmulator, secretsOutsideDemo } from "./emulator";
-import { requireUser, type Identity } from "./auth";
+import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
+import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
 import { claimListSlot } from "./publishLimit";
@@ -3701,10 +3702,14 @@ async function publish(
     // moderator's is, and two claims to one name meet in one document. A name
     // somebody else's topic already holds stays theirs; this one waits beside
     // it, as waiting twins always have, for a moderator to merge.
+    // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+    if (isDemoEmulator() && document.title.includes(E2E_ERASED_DURING_WRITE)) await markErased(identity.uid);
     let revision = 0;
     // The same Update, written by its first sending: its answer is given again.
     const writtenBefore: { stored: StoredList | null; waiting: boolean } = { stored: null, waiting: false };
     const earlier = await db.runTransaction(async (transaction) => {
+      // An erasure that began since the sign-in was checked: nothing of this account is written now.
+      if (await erasedWithin(transaction, identity.uid)) return ACCOUNT_ERASED;
       // The same board's first request got here first: its list stands, and this one writes nothing.
       if (fromBoard !== null) {
         const there = await transaction.get(fromBoard);
@@ -3840,6 +3845,14 @@ async function publish(
       }
       return null;
     });
+    if (earlier === ACCOUNT_ERASED) {
+      // What this request copied for an erased account goes: a new list's folder, or its own list's, which the
+      // erasure takes anyway (a house list a staff member was editing keeps its own), and the faces it may have copied.
+      if (!existingId || approved?.authorUid === identity.uid) await discardPublished(target);
+      await dropFacesOfErased(identity.uid);
+      response.status(401).json(ACCOUNT_ERASED_BODY);
+      return null;
+    }
     if (earlier === PUBLICATION_CHANGED) {
       response.status(409).json({ error: "The list changed while publishing. Try again.", code: "PUBLICATION_CHANGED" });
       return null;
@@ -4047,6 +4060,12 @@ const SOURCE_CHANGED = "source_changed";
 const PUBLISHED_TOO_HEAVY = "published_too_heavy";
 const PUBLICATION_CHANGED = "publication_changed";
 const UPDATED_ALREADY = "updated_already";
+const ACCOUNT_ERASED = "account_erased";
+
+/** An erased account's faces (`avatars/{uid}/`), deleted again after a write it began copied one in. */
+async function dropFacesOfErased(uid: string): Promise<void> {
+  await getStorage().bucket().deleteFiles({ prefix: `avatars/${uid}/`, force: true });
+}
 
 function publicListEvents(value: unknown): number[] {
   return Array.isArray(value) ? value.filter((at): at is number => typeof at === "number") : [];
@@ -4233,7 +4252,7 @@ async function routeRankings(
   response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
 }
 
-type RankingOutcome = { refused: "not_signed_in" | "banned" | "missing" | "own_list" } | { invalid: string } | { changed: true } | { created: boolean };
+type RankingOutcome = { refused: "not_signed_in" | "banned" | "missing" | "own_list" } | { invalid: string } | { changed: true } | { erased: true } | { created: boolean };
 
 function refuseRanking(response: Response, refused: Extract<RankingOutcome, { refused: string }>["refused"], ban: Ban | null): void {
   switch (refused) {
@@ -4308,10 +4327,14 @@ async function putMyRanking(response: Response, identity: Identity, listId: stri
   }
   const face = await checkedFace(identity.uid, identity.picture, tools);
 
+  // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+  if (isDemoEmulator() && pictures.cards.some((card) => card.title.includes(E2E_ERASED_DURING_WRITE))) await markErased(identity.uid);
   let outcome: RankingOutcome = { changed: true };
   let shownBefore: string[] = [];
   await removeUnlessWritten(pictures.saved, (path) => tools.remove(path), async () => {
     outcome = await db.runTransaction(async (transaction): Promise<RankingOutcome> => {
+      // An erasure that began since the sign-in was checked: nothing of this account is written now.
+      if (await erasedWithin(transaction, identity.uid)) return { erased: true };
       const [source, existing] = list === null ? [null, null] : await Promise.all([transaction.get(list), transaction.get(ranking)]);
       const data = source?.exists ? (source.data() as StoredList) : null;
       const refused = rankingRefusal(caller, data === null ? null : { authorUid: data.authorUid, underReview: data.underReview === true });
@@ -4348,6 +4371,11 @@ async function putMyRanking(response: Response, identity: Identity, listId: stri
   });
 
   const result = outcome as RankingOutcome;
+  if ("erased" in result) {
+    await dropFacesOfErased(identity.uid);
+    response.status(401).json(ACCOUNT_ERASED_BODY);
+    return;
+  }
   if ("refused" in result) return refuseRanking(response, result.refused, ban);
   if ("invalid" in result) return invalidRanking(response, result.invalid);
   if ("changed" in result) return publicationRefused(response, { code: "LIST_CHANGED" });

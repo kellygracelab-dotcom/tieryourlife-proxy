@@ -1,4 +1,4 @@
-import { getAuth, type UserRecord } from "firebase-admin/auth";
+import { getAuth, type Auth, type UserRecord } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { decideSweep, lastSeen } from "./guests";
@@ -9,6 +9,8 @@ import { importCrashlytics } from "./crashlytics";
 /** Firebase's own ceiling for one page of users, and for one batch delete. */
 const PAGE_SIZE = 1000;
 const DELETE_BATCH = 1000;
+/** Auth's ceiling for one `getUsers`. */
+const LOOKUP_BATCH = 100;
 
 /**
  * Nothing here is user-facing, so a run that finds too much stops rather than
@@ -67,26 +69,52 @@ export const sweepGuests = onSchedule(
       return;
     }
 
-    let deleted = 0;
-    const failures: string[] = [];
-    for (let from = 0; from < doomed.length; from += DELETE_BATCH) {
-      const batch = doomed.slice(from, from + DELETE_BATCH);
-      const result = await auth.deleteUsers(batch);
-      deleted += result.successCount;
-      result.errors.forEach((error) => failures.push(batch[error.index]));
-    }
+    const { deleted, failures, kept } = await deleteStillAbandoned(auth, doomed, Date.now());
 
     // The ledger row outlives the identity otherwise, and nothing can ever
     // reach it again: an anonymous account cannot be signed back into.
-    const gone = new Set(doomed.filter((uid) => !failures.includes(uid)));
-    await forgetLedgerRows(gone);
+    await forgetLedgerRows(new Set(deleted));
 
-    console.log(`Guest sweep: deleted ${deleted} of ${doomed.length} abandoned guests`);
+    console.log(`Guest sweep: deleted ${deleted.length} of ${doomed.length} abandoned guests${kept > 0 ? `, ${kept} kept as they linked an account or came back since the listing` : ""}`);
     if (failures.length > 0) {
       console.warn(`Guest sweep: ${failures.length} could not be deleted and will be tried again tomorrow`);
     }
   },
 );
+
+/**
+ * The guests a listing found abandoned, each read again just before it goes
+ * (B02, 03.12.2026). The listing can take minutes; a guest that linked a
+ * sign-in provider, or opened the app, since its page was read is somebody's
+ * account or still in use, and stays. A thousand at a time, as Auth deletes
+ * them, each thousand read again by a hundred right before its deletion.
+ */
+export async function deleteStillAbandoned(
+  auth: Pick<Auth, "getUsers" | "deleteUsers">,
+  doomed: readonly string[],
+  nowMs: number,
+): Promise<{ deleted: string[]; failures: string[]; kept: number }> {
+  const deleted: string[] = [];
+  const failures: string[] = [];
+  let kept = 0;
+  for (let from = 0; from < doomed.length; from += DELETE_BATCH) {
+    const listed = doomed.slice(from, from + DELETE_BATCH);
+    const still: string[] = [];
+    for (let at = 0; at < listed.length; at += LOOKUP_BATCH) {
+      const asked = listed.slice(at, at + LOOKUP_BATCH);
+      // One gone already (erased meanwhile) is simply not found, and not deleted twice.
+      const { users } = await auth.getUsers(asked.map((uid) => ({ uid })));
+      const now = users.filter((user) => decideSweep(toCandidate(user, nowMs), nowMs).sweep).map((user) => user.uid);
+      kept += asked.length - now.length;
+      still.push(...now);
+    }
+    if (still.length === 0) continue;
+    const result = await auth.deleteUsers(still);
+    const failed = new Set(result.errors.map((error) => still[error.index]));
+    for (const uid of still) (failed.has(uid) ? failures : deleted).push(uid);
+  }
+  return { deleted, failures, kept };
+}
 
 function toCandidate(user: UserRecord, nowMs: number) {
   return {

@@ -41,6 +41,13 @@ export const CALM_WORDS: WordingVerdict = { sexual: 0, derogatory: 0, profanity:
 export const E2E_WORTH_A_LOOK = "e2e-worth-a-look";
 export const E2E_WORDS_WORTH_A_LOOK: WordingVerdict = { sexual: 0.7, derogatory: 0, profanity: 0 };
 
+/**
+ * A list title or an added card's title that has the e2e account erased after
+ * its sign-in was checked and before its write, as an erasure from another
+ * phone could (B01, 03.12.2026). Only the demo emulator reads it.
+ */
+export const E2E_ERASED_DURING_WRITE = "e2e-erased-during-write";
+
 /** TMDB's answer to a search that found nothing. */
 export const EMPTY_TMDB_SEARCH = { page: 1, results: [], total_pages: 0, total_results: 0 };
 
