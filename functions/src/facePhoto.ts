@@ -14,6 +14,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { isPictureId } from "./safety";
 import { storageMediaUrl } from "./publicMedia";
+import { deleteFilesOrQueue } from "./pictureDeletions";
 
 export interface PhotoSlot {
   /** The upload's id: the copy is `avatars/{uid}/{pictureId}`. */
@@ -180,19 +181,26 @@ export async function restoreUploadedPhoto(uid: string, nowMs = Date.now()): Pro
   });
 }
 
-/** Deletes a removed photo's copy once Undo's window is over; true when it did. */
+/**
+ * Deletes a removed photo's copy once Undo's window is over; true when it did. The copy goes first, and
+ * the slot lets go of it only then (Codex audit B10, 03.12.2026): a deletion that fails is kept in
+ * `pictureDeletions` and tried again every quarter of an hour, and one that cannot even be kept leaves
+ * `removedPhoto` for the next pass. Before, the slot let go first and a failed deletion left the public
+ * copy with nothing pointing at it.
+ */
 export async function finishRemoval(uid: string, stored: unknown, nowMs = Date.now()): Promise<boolean> {
   const removed = readRemovedPhoto(stored);
   if (removed === null || nowMs - removed.removedAt <= UNDO_WINDOW_MS) return false;
   const ref = appearanceOf(uid);
-  const gone = await getFirestore().runTransaction(async (transaction) => {
+  const still = readRemovedPhoto((await ref.get()).get("removedPhoto"));
+  if (still === null || still.pictureId !== removed.pictureId) return false;
+  await deleteCopy(uid, removed.pictureId);
+  return getFirestore().runTransaction(async (transaction) => {
     const now = readRemovedPhoto((await transaction.get(ref)).get("removedPhoto"));
     if (now === null || now.pictureId !== removed.pictureId) return false;
     transaction.set(ref, { removedPhoto: null }, { merge: true });
     return true;
   });
-  if (gone) await deleteCopy(uid, removed.pictureId);
-  return gone;
 }
 
 /** Every account's removed photo past its window; once a day, with the picture sweep. */
@@ -213,8 +221,9 @@ export async function retirePhoto(uid: string, old: PhotoSlot, replacement: stri
   await deleteCopy(uid, old.pictureId);
 }
 
+/** The copy deleted, or kept in `pictureDeletions` for the retries when that fails (src/pictureDeletions.ts). */
 const deleteCopy = (uid: string, pictureId: string) =>
-  getStorage().bucket().file(photoPathOf(uid, pictureId)).delete({ ignoreNotFound: true });
+  deleteFilesOrQueue([getStorage().bucket().file(photoPathOf(uid, pictureId))], { listId: "", reason: "withdrawn" });
 
 /**
  * The lists and rankings showing [old] show [replacement] instead (null: the

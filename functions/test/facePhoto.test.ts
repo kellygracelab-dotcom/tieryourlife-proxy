@@ -7,6 +7,7 @@ import {
   keepUploadedPhoto,
   pointsAt,
   readPhotoSlot,
+  readRemovedPhoto,
   removeUploadedPhoto,
   restoreUploadedPhoto,
   slotAfterFace,
@@ -15,6 +16,8 @@ import {
 } from "../src/facePhoto";
 import { settingsWire } from "../src/settings";
 import { install, type Fakes } from "./fakeFirebase";
+import * as storageModule from "firebase-admin/storage";
+import { PICTURE_DELETIONS, retryPictureDeletions } from "../src/pictureDeletions";
 import { chooseUpload, uploadsByAccount } from "../scripts/face-slots";
 
 const NOW = 1_800_000_000_000;
@@ -136,6 +139,54 @@ describe("the photo slot", () => {
     await removeUploadedPhoto("me", NOW + 40);
     assert.ok(fakes.log.includes("deleteFile avatars/me/up2"), "only the last removal waits for Undo");
     assert.ok(!fakes.log.includes("deleteFile avatars/me/up3"));
+  });
+
+  it("avatarRemovalRetriesFailedDeletion: a copy whose deletion fails is kept for the retries, and the next pass deletes it (Codex audit B10)", async () => {
+    // Storage refuses the first deletion of the removed copy.
+    const live = new Set(["avatars/me/up1", "avatars/me/up2"]);
+    let refusals = 1;
+    const bucket = {
+      name: BUCKET,
+      file: (name: string) => ({
+        name,
+        async delete() {
+          if (name === "avatars/me/up1" && refusals-- > 0) throw Object.assign(new Error("Storage is busy"), { code: 503 });
+          if (!live.delete(name)) throw Object.assign(new Error("No such object"), { code: 404 });
+        },
+        async exists() {
+          return [live.has(name)];
+        },
+      }),
+      async getFiles() {
+        return [[]] as [never[]];
+      },
+    };
+    mock.method(storageModule, "getStorage", () => ({ bucket: () => bucket }));
+    await keepUploadedPhoto("me", "up1", first, 1000);
+    await removeUploadedPhoto("me", NOW);
+    // A new face is chosen meanwhile and has to stay.
+    await keepUploadedPhoto("me", "up2", second, NOW + 10);
+    assert.equal(await sweepRemovedPhotos(NOW + UNDO_WINDOW_MS + 1), 1);
+    assert.ok(live.has("avatars/me/up1"), "the refused copy is still there");
+    const queued = [...fakes.db.docs.entries()].filter(([path]) => path.startsWith(`${PICTURE_DELETIONS}/`)).map(([, data]) => data.paths);
+    assert.deepEqual(queued, [["avatars/me/up1"]], "kept for the retries, with nothing else pointing at it");
+
+    // The instance restarted; the quarter-hourly pass finds it by the queue alone.
+    assert.deepEqual(await retryPictureDeletions(async () => undefined, bucket), { done: 1, left: 0, deleted: 1 });
+    assert.equal(live.has("avatars/me/up1"), false);
+    assert.ok(live.has("avatars/me/up2"), "the new face stays");
+    assert.deepEqual(readPhotoSlot((fakes.db.get("accounts/me/settings/appearance") as Record<string, unknown>).photo), { pictureId: "up2", url: second, setAt: NOW + 10 });
+  });
+
+  it("keeps the removed photo for the next pass when its failed deletion cannot even be kept", async () => {
+    mock.method(storageModule, "getStorage", () => ({
+      bucket: () => ({ name: BUCKET, file: (name: string) => ({ name, delete: async () => { throw Object.assign(new Error("busy"), { code: 503 }); } }) }),
+    }));
+    await keepUploadedPhoto("me", "up1", first, 1000);
+    await removeUploadedPhoto("me", NOW);
+    mock.method(fakes.db.collection(PICTURE_DELETIONS).constructor.prototype, "add", async () => { throw new Error("Firestore is down"); });
+    await assert.rejects(finishRemoval("me", (fakes.db.get("accounts/me/settings/appearance") as Record<string, unknown>).removedPhoto, NOW + UNDO_WINDOW_MS + 1));
+    assert.equal(readRemovedPhoto((fakes.db.get("accounts/me/settings/appearance") as Record<string, unknown>).removedPhoto)?.pictureId, "up1");
   });
 
   it("leaves a face that is not the photo alone when the photo goes", async () => {
