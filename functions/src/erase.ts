@@ -16,6 +16,7 @@ import { PENDING_UPDATES } from "./updateReview";
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
 const REPORTS = "reports";
+const SUBJECT_REPORTS = "subjectReports";
 const FOLLOWS = "follows";
 const TAKES = "takes";
 const SECTION_FOLLOWS = "sectionFollows";
@@ -43,6 +44,8 @@ export const NAMED_IN: readonly { collection: string; field: string }[] = [
   { collection: SECTION_FOLLOWS, field: "follower" },
   { collection: TAKES, field: "taker" },
   { collection: REPORTS, field: "reporterUid" },
+  { collection: SUBJECT_REPORTS, field: "reporterUid" },
+  { collection: SUBJECT_REPORTS, field: "subjectUid" },
   { collection: PUBLISH_HOLDS, field: "authorUid" },
 ];
 
