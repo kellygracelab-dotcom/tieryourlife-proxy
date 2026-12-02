@@ -1,5 +1,5 @@
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, type Transaction } from "firebase-admin/firestore";
 import type { Request } from "firebase-functions/https";
 import type { Response } from "express";
 import { identityKeys, signInsOfToken } from "./banIdentities";
@@ -35,6 +35,20 @@ export async function markErased(uid: string): Promise<void> {
 export async function isErased(uid: string): Promise<boolean> {
   return (await getFirestore().collection(ERASED_ACCOUNTS).doc(uid).get()).exists;
 }
+
+/**
+ * The mark read inside a write's own transaction (B01, 03.12.2026). The check
+ * at sign-in comes before the write's slow part (copying pictures, the word
+ * check), and an erasure can start in between. Read in the transaction, the
+ * mark and the write are ordered: an erasure that marked the account first
+ * makes the write refuse, and one that marks it after finds what was written
+ * and erases it with the rest.
+ */
+export async function erasedWithin(transaction: Pick<Transaction, "get">, uid: string): Promise<boolean> {
+  return (await transaction.get(getFirestore().collection(ERASED_ACCOUNTS).doc(uid))).exists;
+}
+
+export const ACCOUNT_ERASED_BODY = { error: "This account was deleted", code: "ACCOUNT_ERASED" } as const;
 
 /** Reads find nothing of an erased account; anything else could bring some of it back. */
 export function writes(method: string): boolean {
