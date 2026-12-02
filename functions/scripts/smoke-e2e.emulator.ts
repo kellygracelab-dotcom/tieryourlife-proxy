@@ -43,7 +43,9 @@ describe("the proxy under the demo emulators", () => {
     };
     // The other smoke files run at the same time and publish, so counters (a section's listCount, lists30d,
     // newThisWeek) can move between two reads. The guest's answer is compared only with a token-less answer
-    // read on both sides of it and unchanged: counters only grow, so nothing moved in between (28.11.2026).
+    // read on both sides of it and unchanged (28.11.2026). Counters can also go up and back down between
+    // them (a list published and withdrawn by another file), so a guest's answer unlike two equal ones is
+    // read again too (03.12.2026); all three must agree on one try.
     const sameAsGuest = async (path: string, message: string, part = (body: Record<string, unknown>): unknown => body) => {
       for (let attempt = 1; ; attempt++) {
         const before = await bare("GET", path);
@@ -51,7 +53,10 @@ describe("the proxy under the demo emulators", () => {
         const after = await bare("GET", path);
         assert.equal(before.status, 200, JSON.stringify(before.body));
         let still = true;
-        try { assert.deepEqual(part(after.body), part(before.body)); } catch { still = false; }
+        try {
+          assert.deepEqual(part(after.body), part(before.body));
+          assert.deepEqual(part(before.body), part(asGuest.body));
+        } catch { still = false; }
         if (still || attempt === 5) {
           assert.deepEqual(part(after.body), part(before.body), `${path}: the data kept moving for ${attempt} attempts`);
           assert.deepEqual(part(before.body), part(asGuest.body), message);

@@ -425,6 +425,24 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     assert.equal((await call(two.token, "PUT", `/lists/${list}/rankings/${three.uid}/like`)).status, 404);
   });
 
+  it("retires, not deletes, a ranking's added copies when the reader's board is published again as a plain ranking (Codex audit B20, 03.12.2026)", async () => {
+    const five = await person("sheet-five");
+    const added = await call(five.token, "PUT", `/lists/${list}/rankings/mine`, { tierLabels: ["S"], rows: [[3]], addedCards: [{ title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT }] });
+    assert.equal(added.status, 200, JSON.stringify(added));
+    const address = (added.body.addedCards as { imageUrl: string }[])[0].imageUrl;
+    const folder = `ranking-${list}_${five.uid}`;
+    const copies = await filesIn(folder, address);
+    assert.ok(copies.length > 0);
+    const versionNow = Number((await call(five.token, "GET", `/lists/${list}`)).body.updatedAt);
+    // The same cards as the list, placed: published from the reader's board, it becomes their ranking.
+    const derived = await call(five.token, "POST", "/lists", { title: "Sheet source", category: "film_tv", tiers: TIERS, items: [{ title: "First", tierIndex: 0 }, { title: "Second", tierIndex: 1 }, { title: "Third", tierIndex: 0 }], takenFrom: list, sourceVersion: versionNow });
+    assert.deepEqual([derived.status, derived.body], [200, { id: list, ranking: true }], JSON.stringify(derived));
+    assert.equal((await db.collection("rankings").doc(`${list}_${five.uid}`).get()).get("addedCards"), undefined);
+    // A board or a Continue entry that copied the ranking still shows the lion: the copies stay, marked for the upkeep.
+    assert.deepEqual(await filesIn(folder, address), copies);
+    assert.deepEqual(await retiredIn(folder, address), copies);
+  });
+
   it("erases an account's likes and rankings with its account", async () => {
     const four = await person("sheet-four");
     const added = await call(four.token, "PUT", `/lists/${list}/rankings/mine`, { tierLabels: ["S"], rows: [[3]], addedCards: [{ title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT }] });

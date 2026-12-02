@@ -26,6 +26,14 @@ import {
 } from "./sync";
 
 export const STARTED_PATH = "started";
+/**
+ * The account's Continue clock, `accounts/{uid}/started/~clock` `{last}`: the last version given to any of
+ * its begun lists (B07, 03.12.2026). No list id has a "~", so no route reaches it, and the erasure takes it
+ * with the collection. Every write reads and moves it in its transaction, so versions grow across all the
+ * account's lists in the order their writes land: a write that lands after a device read the list has a
+ * larger version than anything that device saw, whatever its instance's clock said.
+ */
+export const STARTED_CLOCK = "~clock";
 export const MAX_STARTED_PER_ACCOUNT = 50;
 export const MAX_STARTED_TITLE_LENGTH = 200;
 export const MAX_STARTED_CATEGORY_LENGTH = 64;
@@ -204,6 +212,17 @@ export function nextVersion(previous: number | null, nowMs: number): number {
   return previous === null ? nowMs : Math.max(nowMs, previous + 1);
 }
 
+/** The account clock's last version, or null before its first write (and for an unreadable one). */
+export function readClock(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** The next version of an account's begun list: past the list's own, past the account's clock, the server's time otherwise. */
+export function versionAfter(clock: number | null, stored: number | null, nowMs: number): number {
+  const previous = Math.max(clock ?? -1, stored ?? -1);
+  return nextVersion(previous < 0 ? null : previous, nowMs);
+}
+
 /**
  * The begun lists a new one pushes out: with [incoming] added, the oldest by
  * their device's time beyond [max], never [incoming] itself.
@@ -331,6 +350,7 @@ async function readAll(response: Response, identity: Identity, sinceRaw: string 
   const removed: StartedWire[] = [];
   const outdated: DocumentReference[] = [];
   for (const doc of snapshot.docs) {
+    if (doc.id === STARTED_CLOCK) continue;
     const stored = doc.data() as StartedDocument;
     if (stored.removed && now - stored.updatedAt > STARTED_MARK_LIFETIME_MS) {
       outdated.push(doc.ref);
@@ -367,14 +387,16 @@ async function writeOne(response: Response, identity: Identity, listId: string, 
   const db = getFirestore();
   const collection = startedOf(identity.uid);
   const ref = collection.doc(listId);
+  const clockRef = collection.doc(STARTED_CLOCK);
   const answer = await db.runTransaction(async (transaction): Promise<Answer> => {
     if ((await transaction.get(db.collection(ERASED_ACCOUNTS).doc(identity.uid))).exists) return erasedAnswer;
-    const existing = await transaction.get(ref);
+    const [existing, clockDoc] = await Promise.all([transaction.get(ref), transaction.get(clockRef)]);
     const stored = existing.exists ? (existing.data() as StartedDocument) : null;
     if (decideStartedWrite(stored, read.basedOn, read.changedAt) === "conflict") {
       return { status: 409, body: { error: "This list moved on on another device", code: "CONFLICT", started: toStartedWire(listId, stored!, now) } };
     }
-    const updatedAt = nextVersion(stored?.updatedAt ?? null, now);
+    const updatedAt = versionAfter(readClock(clockDoc.get("last")), stored?.updatedAt ?? null, now);
+    let last = updatedAt;
     const document = toStartedDocument(read.content, updatedAt, read.changedAt, now);
     if (Buffer.byteLength(JSON.stringify(document), "utf8") > MAX_BOARD_BYTES) {
       return { status: 413, body: { error: "This begun list is too large to keep", code: "TOO_LARGE" } };
@@ -385,10 +407,12 @@ async function writeOne(response: Response, identity: Identity, listId: string, 
       const versionOf = new Map(live.docs.map((doc) => [doc.id, doc.get("updatedAt") as number]));
       const pushedOut = evicted(live.docs.map((doc) => ({ listId: doc.id, changedAt: doc.get("changedAt") as number })), listId);
       for (const id of pushedOut) {
-        transaction.set(collection.doc(id), removalDocument("evicted", nextVersion(versionOf.get(id) ?? null, now), now));
+        last = versionAfter(last, versionOf.get(id) ?? null, now);
+        transaction.set(collection.doc(id), removalDocument("evicted", last, now));
       }
     }
     transaction.set(ref, document);
+    transaction.set(clockRef, { last });
     return { status: 200, body: { listId, updatedAt, placed: placedOf(read.content.rows) } };
   });
   response.status(answer.status).json(answer.body);
@@ -406,17 +430,19 @@ async function removeOne(response: Response, identity: Identity, listId: string,
   const basedOn = basedOnRaw === null ? null : Number(basedOnRaw);
   const db = getFirestore();
   const ref = startedOf(identity.uid).doc(listId);
+  const clockRef = startedOf(identity.uid).doc(STARTED_CLOCK);
   const answer = await db.runTransaction(async (transaction): Promise<Answer> => {
     if ((await transaction.get(db.collection(ERASED_ACCOUNTS).doc(identity.uid))).exists) return erasedAnswer;
-    const existing = await transaction.get(ref);
+    const [existing, clockDoc] = await Promise.all([transaction.get(ref), transaction.get(clockRef)]);
     const stored = existing.exists ? (existing.data() as StartedDocument) : null;
     const verdict = decideRemoval(stored, basedOn, changedAt);
     if (verdict === "already") return { status: 200, body: { listId, updatedAt: stored!.updatedAt, removed: stored!.removed } };
     if (verdict === "conflict") {
       return { status: 409, body: { error: "This list moved on on another device", code: "CONFLICT", started: toStartedWire(listId, stored!, now) } };
     }
-    const updatedAt = nextVersion(stored?.updatedAt ?? null, now);
+    const updatedAt = versionAfter(readClock(clockDoc.get("last")), stored?.updatedAt ?? null, now);
     transaction.set(ref, removalDocument(reason, updatedAt, changedAt));
+    transaction.set(clockRef, { last: updatedAt });
     return { status: 200, body: { listId, updatedAt, removed: reason } };
   });
   response.status(answer.status).json(answer.body);

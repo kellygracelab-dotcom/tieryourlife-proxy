@@ -129,6 +129,7 @@ function millisOf(value: unknown): number | undefined {
 
 function matches(actual: unknown, filter: Filter): boolean {
   if (filter.op === "==") return actual === filter.value;
+  if (filter.op === ">") return typeof actual === "number" && actual > (filter.value as number);
   if (filter.op === "<=") return typeof actual === "number" && actual <= (filter.value as number);
   if (filter.op === "<") {
     const millis = (value: unknown) => (typeof value === "number" ? value : (value as { toMillis?: () => number } | undefined)?.toMillis?.());
