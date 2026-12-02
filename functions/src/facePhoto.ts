@@ -213,6 +213,33 @@ export async function retirePhoto(uid: string, old: PhotoSlot, replacement: stri
   await deleteCopy(uid, old.pictureId);
 }
 
+/**
+ * Staff took [url] down after reports (src/subjectReports.ts): it goes from every list and ranking showing
+ * it, and when it is the uploaded photo (in the slot, or removed and kept for Undo) the slot lets it go
+ * and its copy is deleted, with no Undo. A face from elsewhere (a Google account's) is only taken off
+ * what the server stores; the account's own face is the client's to change.
+ */
+export async function takeDownFace(uid: string, url: string): Promise<void> {
+  const ref = appearanceOf(uid);
+  const ours = await getFirestore().runTransaction(async (transaction) => {
+    const doc = await transaction.get(ref);
+    const photo = readPhotoSlot(doc.exists ? doc.get("photo") : null);
+    const removed = readRemovedPhoto(doc.exists ? doc.get("removedPhoto") : null);
+    if (photo !== null && photo.url === url) {
+      transaction.set(ref, { photo: null }, { merge: true });
+      return photo;
+    }
+    if (removed !== null && removed.url === url) {
+      transaction.set(ref, { removedPhoto: null }, { merge: true });
+      return removed;
+    }
+    return null;
+  });
+  // A path no copy has, so only the address itself is matched when the face is not an upload.
+  await unshowPhoto(uid, ours ?? { pictureId: "~none", url, setAt: 0 }, null);
+  if (ours !== null) await deleteCopy(uid, ours.pictureId);
+}
+
 const deleteCopy = (uid: string, pictureId: string) =>
   getStorage().bucket().file(photoPathOf(uid, pictureId)).delete({ ignoreNotFound: true });
 
