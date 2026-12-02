@@ -273,6 +273,7 @@ import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serper
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
 import { nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import {
   approvalWrite,
   asAuthorSees,
@@ -3914,7 +3915,7 @@ async function publish(
   // and all of it is done before the answer: an instance may stop once it has answered.
   const after: Promise<unknown>[] = [
     leftToCopy > 0 ? queuePictureCopies(target, leftToCopy) : Promise.resolve(),
-    concernLater.then((concern) => noteWordingConcern(target, document.title, identity, concern, document.anonymous)),
+    concernLater.then((concern) => noteWordingConcern(target, revision, document.title, identity, concern, document.anonymous)),
     held ? noteHeld(target, document.title, identity, document.anonymous, hold.get("listTitle") as string | undefined) : Promise.resolve(),
   ];
   // The site's small copies of the pictures this revision shows and the one before did not, and its new
@@ -4848,8 +4849,10 @@ async function report(
   const reasons = filed.docs
     .filter((doc) => doc.get("weighs") !== false && doc.get("reporterUid") !== WATCHER)
     .map((doc) => doc.data().reason as typeof reason);
+  // Decided again on the list as it is then (src/lateModeration.ts): never a list withdrawn meanwhile
+  // brought back, nor one its author corrected since the report was read hidden for the old words.
   if (weighs && decideHide({ reasons, reviewed: stored.reviewed === true })) {
-    await list.ref.set({ underReview: true }, { merge: true });
+    await hideAfterReports(listId, revisionOf(stored), reasons);
   }
 
   response.status(204).send();
@@ -4926,6 +4929,7 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
  */
 async function noteWordingConcern(
   listId: string,
+  judged: number,
   listTitle: string,
   identity: Identity,
   concern: WordingConcern,
@@ -4933,8 +4937,8 @@ async function noteWordingConcern(
 ): Promise<void> {
   if (concern === "none") return;
 
-  const db = getFirestore();
-  await db.collection(REPORTS).doc(`${listId}_${WATCHER}`).set({
+  // Only on the revision whose words were judged, while it is there (src/lateModeration.ts).
+  const outcome = await fileWordingConcernOn(listId, judged, `${listId}_${WATCHER}`, {
     listId,
     listTitle,
     authorUid: anonymous ? "" : identity.uid,
@@ -4946,12 +4950,8 @@ async function noteWordingConcern(
     reason: "sexual",
     note: null,
     createdAt: FieldValue.serverTimestamp(),
-  });
-  noteCommunityReview("wording", listId);
-
-  if (concern === "hide") {
-    await db.collection(PUBLISHED).doc(listId).set({ underReview: true }, { merge: true });
-  }
+  }, concern === "hide");
+  if (outcome === "filed" || outcome === "hidden") noteCommunityReview("wording", listId);
 }
 
 /**
