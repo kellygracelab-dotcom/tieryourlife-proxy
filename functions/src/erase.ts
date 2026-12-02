@@ -1,7 +1,8 @@
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
-import { discardCopiesIn, discardPublished, isPhotoCopiedFrom, withoutPhotosFrom } from "./publishedPictures";
+import { discardCopiesIn, discardPublishedOrQueue, isPhotoCopiedFrom, withoutPhotosFrom } from "./publishedPictures";
+import { deletePrefixesOrQueue } from "./pictureDeletions";
 import { nextRevision } from "./listRevision";
 import { LIKE_QUOTA, RANKING_LIKES, rankingFolderOf } from "./rankingLikes";
 import { discardRankingFolder, discardRankingsOf, removeLikesWhere } from "./rankingRemains";
@@ -103,7 +104,8 @@ export async function eraseAccount(uid: string): Promise<void> {
     for (const doc of published.docs) {
       gone.push(...(await dropPhotoCopiesOf(doc.id)), ...(await dropWaitingCopiesOf(doc.id)));
       const own = await publishedFilesOf(doc.id);
-      await discardPublished(doc.id);
+      // A folder that cannot be deleted now is kept for the retries (src/pictureDeletions.ts), as the list that names it goes.
+      await discardPublishedOrQueue(doc.id, "erased");
       gone.push(...own);
       listIds.push(doc.id);
       await discardRankingsOf(doc.id);
@@ -171,8 +173,7 @@ export async function eraseAccount(uid: string): Promise<void> {
 
   // Their pictures, and the face they gave the community.
   const bucket = getStorage().bucket();
-  await bucket.deleteFiles({ prefix: `users/${uid}/`, force: true });
-  await bucket.deleteFiles({ prefix: `avatars/${uid}/`, force: true });
+  await deletePrefixesOrQueue([`users/${uid}/`, `avatars/${uid}/`], { listId: "", reason: "erased" }, bucket);
 
   // Last, and only once the rest is gone. Already gone is a repeated erasure.
   await getAuth()
@@ -211,7 +212,7 @@ async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
           ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, ...nextRevision() }
           : { addedCards: without.items });
       });
-      deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom)));
+      deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom, "erased")));
     }
   }
   return deleted;
@@ -240,7 +241,7 @@ async function dropWaitingCopiesOf(listId: string): Promise<string[]> {
       if (without === null) return;
       transaction.update(one.ref, { "list.items": without.items, "list.coverImageUrl": without.coverImageUrl, "list.previewImages": without.previewImages });
     });
-    deleted.push(...(await discardCopiesIn([one.id], listId, getStorage().bucket(), isPhotoCopiedFrom)));
+    deleted.push(...(await discardCopiesIn([one.id], listId, getStorage().bucket(), isPhotoCopiedFrom, "erased")));
   }
   return deleted;
 }
