@@ -14,7 +14,7 @@ import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
-import { E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
@@ -4217,8 +4217,13 @@ async function rank(
   const list = db.collection(PUBLISHED).doc(listId);
   const ranking = db.collection(RANKINGS).doc(`${listId}_${identity.uid}`);
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
+  // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+  if (isDemoEmulator() && (await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(identity.uid).get()).exists) await markErased(identity.uid);
   let shownBefore: string[] = [];
   const outcome = await db.runTransaction(async (transaction) => {
+    // An erasure that began since the sign-in was checked: nothing of this account is written now (QA Д1,
+    // 03.12.2026: an unchanged copy published as a ranking just before DELETE /boards/account outlived it).
+    if (await erasedWithin(transaction, identity.uid)) return "erased";
     const [source, existing] = await Promise.all([transaction.get(list), transaction.get(ranking)]);
     if (boardUid) {
       const board = await transaction.get(db.collection("accounts").doc(identity.uid).collection("boards").doc(boardUid));
@@ -4251,6 +4256,12 @@ async function rank(
     }
     return "saved";
   });
+  if (outcome === "erased") {
+    // The face this request may have copied after the erasure cleared the folder goes too.
+    await dropFacesOfErased(identity.uid);
+    response.status(401).json(ACCOUNT_ERASED_BODY);
+    return;
+  }
   if (outcome !== "saved") return publicationRefused(response, outcome === "changed" ? { code: "LIST_CHANGED" } : { code: "INVALID", detail: "sourceIndex" });
   // Retired, not deleted (B20, 03.12.2026): boards and Continue entries that copied the ranking may still
   // show them. The daily upkeep deletes each 30 days on, once nothing names it (CONTRACT.md, "Copies a list stops showing").

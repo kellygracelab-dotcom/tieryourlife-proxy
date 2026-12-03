@@ -10,7 +10,7 @@ import { before, describe, it } from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
-import { E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
 import { decideStore, MAX_BOARD_BYTES, MAX_PLAY_HISTORY } from "../src/sync";
 import { FUNCTIONS, PROJECT, assertEmulatorsOnly, call, identity, passwordAccount, ownerToken, seed } from "./seed-e2e";
 
@@ -412,6 +412,18 @@ describe("the proxy under the demo emulators", () => {
     assert.equal((await db.collection("rankings").doc(`${source.body.id}_${uidOf(reader)}`).get()).exists, false);
     assert.equal(((await db.collection("publishedLists").doc(String(source.body.id)).get()).data() ?? {}).rankingCount, 0);
     assert.deepEqual((await bucket.getFiles({ prefix: `published/ranking-${source.body.id}_${uidOf(reader)}/` }))[0].map((file) => file.name), []);
+
+    // An unchanged copy published as a ranking (QA Д1, 03.12.2026): no ranking, no count, no face.
+    const copied = { title: "Copied as it is", category: "film_tv", tiers: [TIER], items: [{ title: "One", tierIndex: null }] };
+    const copiedSource = await call(await newAuthor("erased-copied"), "POST", "/lists", copied);
+    assert.equal(copiedSource.status, 201, JSON.stringify(copiedSource));
+    const copier = await newAuthor("erased-copier");
+    const sourceVersion = Number((await call(copier, "GET", `/lists/${copiedSource.body.id}`)).body.updatedAt);
+    await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(uidOf(copier)).set({ at: FieldValue.serverTimestamp() });
+    erased(await call(copier, "POST", "/lists", { ...copied, items: [{ title: "One", tierIndex: 0 }], takenFrom: copiedSource.body.id, sourceVersion }));
+    assert.equal((await db.collection("rankings").doc(`${copiedSource.body.id}_${uidOf(copier)}`).get()).exists, false);
+    assert.equal(((await db.collection("publishedLists").doc(String(copiedSource.body.id)).get()).data() ?? {}).rankingCount, 0);
+    assert.deepEqual((await bucket.getFiles({ prefix: `avatars/${uidOf(copier)}/` }))[0].map((file) => file.name), []);
   });
 
   it("counts a publication and its removal in its section at once, not after the counts' ten minutes", async () => {
