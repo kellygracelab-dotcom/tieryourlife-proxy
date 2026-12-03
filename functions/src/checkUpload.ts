@@ -1,9 +1,7 @@
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
-import { getAuth } from "firebase-admin/auth";
 import { getStorage } from "firebase-admin/storage";
 import { onObjectFinalized } from "firebase-functions/v2/storage";
 import { HEAD_BYTES, judgeUpload, ownPictureOwner } from "./pictureBytes";
-import { uploadUsagePath } from "./uploadQuota";
+import { countUpload, uploaderIsGuest } from "./uploadQuota";
 import { isErased } from "./auth";
 
 /**
@@ -21,15 +19,13 @@ export const checkUpload = onObjectFinalized(
     const file = getStorage().bucket(bucket).file(name, { generation });
     const head = Number(event.data.size) > 0 ? (await file.download({ start: 0, end: HEAD_BYTES - 1 }))[0] : Buffer.alloc(0);
 
-    const verdict = await judgeUpload(head, async () => {
-      const usage = getFirestore().doc(uploadUsagePath(uid, Date.now()));
-      await usage.set({ count: FieldValue.increment(1) }, { merge: true });
-      return ((await usage.get()).get("count") as number | undefined) ?? 0;
-    }, () => isErased(uid), async () => {
-      // Asked only past a guest's day: a signed-in person has a provider, an anonymous account none.
-      const user = await getAuth().getUser(uid).catch(() => null);
-      return user === null || user.providerData.length === 0;
-    });
+    const verdict = await judgeUpload(
+      head,
+      () => countUpload(uid, name, generation, Date.now()),
+      () => isErased(uid),
+      // Asked only past a guest's day; when Auth does not answer, the upload is kept.
+      async () => (await uploaderIsGuest(uid)) === true,
+    );
     if (verdict === "keep") return;
 
     await file.delete({ ignoreNotFound: true });
