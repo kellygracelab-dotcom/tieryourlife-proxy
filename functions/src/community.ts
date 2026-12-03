@@ -1,7 +1,7 @@
 import { defineString } from "firebase-functions/params";
 import { askCommonsFully, attributionsByPicture, attributionsOf, catalogueCopyTools, commonsFilesOf, commonsKnownBefore, copiesWanted, copyCataloguePictures, coverCopiesWanted, firstWithoutPage, keepCopiesForLater, withCatalogueCopies, type CardPicture } from "./cataloguePictures";
 import { copySwitches } from "./pictureCopies";
-import { removeUploadedPhoto, restoreUploadedPhoto, slotAfterFace, UNDO_WINDOW_MS } from "./facePhoto";
+import { removeUploadedPhoto, restoreUploadedPhoto, slotAfterFace, takeDownFace, UNDO_WINDOW_MS } from "./facePhoto";
 import { onRequest } from "firebase-functions/v2/https";
 import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
@@ -16,6 +16,7 @@ import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
+import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
 import { claimListSlot } from "./publishLimit";
@@ -273,6 +274,7 @@ import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serper
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
 import { nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { countSubjectReports, fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
   approvalWrite,
   asAuthorSees,
@@ -355,6 +357,8 @@ const SECTION_PROPOSERS = "sectionProposers";
 const SECTIONS_CONFIG = "sections";
 /** One line per decision the owner or a moderator made. */
 const AUDIT_LOG = "auditLog";
+/** `POST /lists/report` and `POST /lists/report/settle` (src/subjectReports.ts). */
+const REPORT_PATH = "report";
 /** One document per lower-cased topic name, so two claims to one name meet in one place. */
 const TOPIC_NAMES = "topicNames";
 const VERBS = ["report", "takedown", "dismiss", "taken", "move", "approve"];
@@ -855,6 +859,13 @@ export const lists = onRequest(
       return void response.status(400).json({ error: `Search for at most ${MAX_QUERY_SENT} characters`, code: "QUERY_TOO_LONG" });
     }
     if (movesLists(request.method, segments, verb, makingAFace || aboutAnAuthor)) noteSectionCountsAfter(response);
+    // The rules for public content, once they are required (src/rulesConsent.ts): an account that has not
+    // accepted the ones in force posts nothing others see. Guests are refused by each route as before.
+    const forRules = await rulesRefusal(identity, request.method, segments, () => isModeratorNow(identity));
+    if (forRules !== null) {
+      response.setHeader("Cache-Control", "no-store");
+      return void response.status(403).json(forRules);
+    }
 
     try {
       // Topics and moderators have their own small trees of paths.
@@ -866,6 +877,11 @@ export const lists = onRequest(
       }
       if (segments[0] === BANS_PATH) {
         return await routeBans(request.method, segments.slice(1), response, identity);
+      }
+      if (segments[0] === REPORT_PATH && request.method === "POST" && (segments.length === 1 || (segments.length === 2 && segments[1] === "settle"))) {
+        return segments.length === 1
+          ? await reportAnything(response, identity, request.body)
+          : await settleSubjectReports(response, identity, request.body, settlingTools(response, identity));
       }
       if (segments[0] === ADMIN_PATH) {
         return await routeAdmin(request.method, segments.slice(1), query, request.body, response, identity);
@@ -3082,7 +3098,8 @@ async function readReports(response: Response, identity: Identity): Promise<void
   for (const one of filed) one.authorName = named.get(one.listId) ?? one.authorName;
 
   response.setHeader("Cache-Control", "no-store");
-  response.status(200).json({ reports: groupReports(filed, state) });
+  // Reports about a ranking, an author or a face beside them (since 03.12.2026); older clients read `reports` only.
+  response.status(200).json({ reports: groupReports(filed, state), subjects: await readSubjectQueue() });
 }
 
 /**
@@ -4642,9 +4659,15 @@ async function setLike(response: Response, identity: Identity, listId: string, o
 
 /** Withdrawing one's ranking: the ranking, then the likes it was given and the copies of its added cards' pictures. */
 async function deleteMyRanking(response: Response, identity: Identity, listId: string): Promise<void> {
+  await removeRanking(listId, identity.uid);
+  response.status(204).send();
+}
+
+/** [uid]'s ranking of [listId] withdrawn, by its reader or by staff after reports; again, it finishes what is left. */
+async function removeRanking(listId: string, uid: string): Promise<void> {
   const db = getFirestore();
   const list = db.collection(PUBLISHED).doc(listId);
-  const rankingId = rankingIdOf(listId, identity.uid);
+  const rankingId = rankingIdOf(listId, uid);
   const ranking = db.collection(RANKINGS).doc(rankingId);
   await db.runTransaction(async (transaction) => {
     const [source, existing] = await Promise.all([transaction.get(list), transaction.get(ranking)]);
@@ -4659,7 +4682,31 @@ async function deleteMyRanking(response: Response, identity: Identity, listId: s
   });
   // Asked again after a withdrawal cut short, this finishes it.
   await discardRankingRemains(rankingId);
-  response.status(204).send();
+}
+
+/**
+ * `POST /lists/report` `{target, reason, note?}` (since 03.12.2026, Codex audit PX11): a list, as
+ * `POST /lists/{id}/report`, or a ranking, an author or a face (src/subjectReports.ts).
+ */
+export async function reportAnything(response: Response, identity: Identity, body: unknown): Promise<void> {
+  const target = readTarget((body as { target?: unknown } | null)?.target);
+  if (target === null) return void response.status(400).json({ error: "What is reported?", code: "INVALID", detail: "target" });
+  if (target.kind === "list") return report(response, identity, target.listId, body);
+  return fileSubjectReport(response, identity, target, body, {
+    roleOf: () => roleOf(identity),
+    refusedAsStaffTarget: (role, uid) => refusedAsStaffTarget(response, role, uid),
+    weighs: () => weighsNow(identity),
+    dailyLimit: identity.isAnonymous ? GUEST_REPORTS_PER_DAY : REPORTS_PER_DAY,
+  });
+}
+
+function settlingTools(response: Response, identity: Identity) {
+  return {
+    roleOf: () => roleOf(identity),
+    refusedAsStaffTarget: (role: Role, uid: string) => refusedAsStaffTarget(response, role, uid),
+    removeRanking,
+    takeDownFace,
+  };
 }
 
 function refuseTopicRequest(response: Response, reason: "both" | "bad_name" | "bad_id"): void {
@@ -6306,14 +6353,15 @@ async function readAdminCounts(response: Response, identity: Identity): Promise<
     return;
   }
   const db = getFirestore();
-  const [reports, proposals, approvals, updates] = await Promise.all([
+  const [reports, proposals, approvals, updates, subjects] = await Promise.all([
     db.collection(REPORTS).count().get(),
     db.collection(SECTIONS).where("status", "==", "pending").count().get(),
     db.collection(PUBLISHED).where("awaitingApproval", "==", true).count().get(),
     db.collection(PENDING_UPDATES).count().get(),
+    countSubjectReports(),
   ]);
   response.setHeader("Cache-Control", "no-store");
-  response.status(200).json({ reports: reports.data().count, proposals: proposals.data().count, awaitingApproval: approvals.data().count, updatesAwaiting: updates.data().count });
+  response.status(200).json({ reports: reports.data().count, proposals: proposals.data().count, awaitingApproval: approvals.data().count, updatesAwaiting: updates.data().count, subjectReports: subjects });
 }
 
 /** `/lists/admin/updates`: the Updates waiting for staff, the longest waiting first (src/updateReview.ts). */
