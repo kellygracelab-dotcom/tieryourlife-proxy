@@ -49,6 +49,7 @@ import { publishAfterLeftovers } from "./publishAfter";
 import { publishAfterWork } from "./publishAfterJobs";
 import { notePurge, purgeWaitingNotes, realPurgeNoteTools } from "./webCdnPurge";
 import { retryPictureDeletions } from "./pictureDeletions";
+import { finishStaleUnpublishings, realUnpublishingTools } from "./unpublishing";
 
 const LISTS = "publishedLists";
 const RANKINGS = "rankings";
@@ -80,6 +81,9 @@ export const copyPicturesSoon = onSchedule(
       return null;
     });
     if (retried !== null && retried.done + retried.left > 0) console.log(`Picture deletions retried: ${JSON.stringify(retried)}`);
+    // Withdrawals that stopped halfway (src/unpublishing.ts).
+    const unpublished = await finishStaleUnpublishings(realUnpublishingTools()).catch(() => null);
+    if (unpublished !== null && unpublished.finished + unpublished.failed > 0) console.log(`Unpublishings finished: ${JSON.stringify(unpublished)}`);
     // Once an hour, the site asked to clear its CDN when a withdrawn list's or an erased account's note waits (src/webCdnPurge.ts).
     if (new Date().getUTCMinutes() < 15 && (await purgeWaitingNotes())) console.log("Web CDN purge asked for waiting notes");
     // An Update's credits and retiring whose run stopped halfway (src/publishAfter.ts).
