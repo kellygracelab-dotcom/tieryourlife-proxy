@@ -40,6 +40,9 @@ export const AUDIT_ACTIONS = [
   // An Update held for staff (src/updateReview.ts, 29.11.2026).
   "list.update_approve",
   "list.update_refuse",
+  // Reports about a ranking, an author or a face (src/subjectReports.ts, 03.12.2026).
+  "subject.takedown",
+  "subject.dismiss",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

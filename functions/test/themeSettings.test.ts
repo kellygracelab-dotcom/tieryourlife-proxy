@@ -7,6 +7,7 @@ import type { Response } from "express";
 import type { Identity } from "../src/auth";
 import { CLOCK_AHEAD_MS } from "../src/started";
 import { COLOUR_NAMES, PRESET_NAMES, colourLands, readColourBody, settingsRoute, settingsWire } from "../src/settings";
+import { RULES_VERSION } from "../src/rulesConsent";
 import { install, type Fakes } from "./fakeFirebase";
 
 interface Vectors {
@@ -90,6 +91,9 @@ function fakeResponse() {
   return { response: response as unknown as Response, sent };
 }
 
+/** Since 03.12.2026 the answer also says which rules for public content are in force (src/rulesConsent.ts). */
+const NO_RULES_ACCEPTED = { version: RULES_VERSION, acceptedVersion: null, acceptedAt: null, required: false };
+
 const person = (uid: string, isAnonymous = false) => ({ uid, isAnonymous, name: null, picture: null }) as unknown as Identity;
 
 async function call(method: string, segments: string[], identity: Identity, body: unknown = undefined) {
@@ -112,7 +116,7 @@ describe("GET and PUT /boards/settings", () => {
 
   it("answers nothing chosen, then the choice, and a lost write with what is kept", async () => {
     const me = person("me");
-    assert.deepEqual((await call("GET", ["settings"], me)).body, { colour: null, photo: null });
+    assert.deepEqual((await call("GET", ["settings"], me)).body, { colour: null, photo: null, rules: NO_RULES_ACCEPTED });
     const now = Date.now();
     const first = await call("PUT", ["settings", "colour"], me, { name: "custom", hue: 300, changedAt: now - 1000 });
     assert.equal(first.status, 200);
@@ -124,7 +128,7 @@ describe("GET and PUT /boards/settings", () => {
     assert.equal(later.body?.landed, true);
     assert.ok((later.body?.updatedAt as number) > (first.body?.updatedAt as number));
     const read = await call("GET", ["settings"], me);
-    assert.deepEqual(read.body, { colour: { name: "matcha", hue: 300, changedAt: now - 500, updatedAt: later.body?.updatedAt }, photo: null });
+    assert.deepEqual(read.body, { colour: { name: "matcha", hue: 300, changedAt: now - 500, updatedAt: later.body?.updatedAt }, photo: null, rules: NO_RULES_ACCEPTED });
     assert.deepEqual(fakes.db.get("accounts/me/settings/appearance"), { colour: { name: "matcha", hue: 300, changedAt: now - 500, updatedAt: later.body?.updatedAt } });
   });
 
