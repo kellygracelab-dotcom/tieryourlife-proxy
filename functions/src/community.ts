@@ -5094,6 +5094,34 @@ interface TopicFilters {
   after: Cursor | null;
 }
 
+/** How many topics a search reads at most, in growing windows, before it answers with what it found. */
+export const TOPIC_SEARCH_WINDOWS = [100, 400] as const;
+
+/**
+ * Approved topics with every typed word, the most followed first (Codex audit PX18, B17,
+ * 03.12.2026): Firestore gives the approved ones with the first word already in that order (an index on
+ * searchKeys, status, followerCount), so the best match is never left past a window of other topics; the
+ * window grows only while the other words leave the page short. Before the index is built
+ * (`FAILED_PRECONDITION`), the old way over a window three pages long.
+ */
+export async function searchTopics(search: NonNullable<ReturnType<typeof searchQueryOf>>, limit: number): Promise<FirebaseFirestore.QueryDocumentSnapshot[]> {
+  const topics = getFirestore().collection(TOPICS);
+  const matching = (docs: FirebaseFirestore.QueryDocumentSnapshot[]) => docs.filter((doc) => doc.get("status") === "approved" && matchesSearch(doc.get("searchKeys"), search));
+  const ordered = topics.where("searchKeys", "array-contains", search.key).where("status", "==", "approved").orderBy("followerCount", "desc");
+  try {
+    for (const window of [limit * 3, ...TOPIC_SEARCH_WINDOWS.filter((size) => size > limit * 3)]) {
+      const read = await ordered.limit(window).get();
+      const found = matching(read.docs);
+      if (found.length >= limit || read.size < window || window === TOPIC_SEARCH_WINDOWS[TOPIC_SEARCH_WINDOWS.length - 1]) return found.slice(0, limit);
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 9) throw error;
+    console.warn("Topic search index not ready, searching the old way");
+  }
+  const found = (await topics.where("searchKeys", "array-contains", search.key).limit(limit * 3).get()).docs;
+  return matching(found).sort((left, right) => Number(right.get("followerCount") ?? 0) - Number(left.get("followerCount") ?? 0)).slice(0, limit);
+}
+
 /**
  * Approved topics: the ones with every typed word in their names, in any of
  * the app's languages, the most followed first; or the biggest, within a
@@ -5106,14 +5134,7 @@ async function readTopics(response: Response, identity: Identity, filters: Topic
   let followed: string[];
   let next: string | null = null;
   if (filters.prefix !== null) {
-    // The status is checked here rather than asked: with the word it would need an index of its own.
-    const found = search === null
-      ? []
-      : (await topics.where("searchKeys", "array-contains", search.key).limit(filters.limit * 3).get()).docs;
-    docs = found
-      .filter((doc) => doc.get("status") === "approved" && search !== null && matchesSearch(doc.get("searchKeys"), search))
-      .sort((left, right) => Number(right.get("followerCount") ?? 0) - Number(left.get("followerCount") ?? 0))
-      .slice(0, filters.limit);
+    docs = search === null ? [] : await searchTopics(search, filters.limit);
     followed = await followedTopicIds(identity.uid);
   } else {
     let query: FirebaseFirestore.Query = topics.where("status", "==", "approved");
