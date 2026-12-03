@@ -3,7 +3,9 @@
  * upload past the day's limit after it lands, without telling anybody, and the card loses its picture; a
  * client asks here first, once for a whole selection, so a guest can be asked to sign in instead.
  */
+import { createHash } from "node:crypto";
 import type { Response } from "express";
+import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import type { Identity } from "./auth";
 import { GUEST_UPLOADS_PER_DAY, UPLOADS_PER_DAY } from "./pictureBytes";
@@ -13,6 +15,51 @@ import { dayKey } from "./quota";
 /** Where `checkUpload` counts a day's uploads of one account. */
 export function uploadUsagePath(uid: string, nowMs: number): string {
   return `pictureUploads/${dayKey(nowMs)}/uploads/${uid}`;
+}
+
+/**
+ * The upload's place among its account's uploads of the day, 1 for the first (Codex audit PX14, B11,
+ * 03.12.2026). Given and counted in one transaction, so two uploads racing for the last place get the last
+ * place and the one after, not both the one after; and the same file landing again (a trigger delivered
+ * twice) keeps the place it had and is counted once. A place within the account's limit is remembered by a
+ * short hash of the file's name and generation; one past it only counts, so the day's document stays small.
+ */
+export async function countUpload(uid: string, name: string, generation: string | number, nowMs: number): Promise<number> {
+  const db = getFirestore();
+  const ref = db.doc(uploadUsagePath(uid, nowMs));
+  const key = createHash("sha256").update(`${name}#${generation}`).digest("base64url").slice(0, 16);
+  return db.runTransaction(async (transaction) => {
+    const stored = await transaction.get(ref);
+    const count = uploadQuota(stored.get("count"), false, nowMs).used;
+    const places = (stored.get("places") ?? {}) as Record<string, unknown>;
+    const known = places[key];
+    if (typeof known === "number") return known;
+    const place = count + 1;
+    transaction.set(ref, place <= UPLOADS_PER_DAY ? { count: place, places: { ...places, [key]: place } } : { count: place }, { merge: true });
+    return place;
+  });
+}
+
+/**
+ * Whether the uploader is a guest (an anonymous account, or none any more), for an upload past a guest's day
+ * (Codex audit PX14, B09, 03.12.2026). Auth is asked up to [tries] times; when it still does not answer, null:
+ * the upload is kept, as a person signed in would expect, rather than deleted as a guest's.
+ */
+export async function uploaderIsGuest(uid: string, tries = 3, pauseMs = 400): Promise<boolean | null> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // A signed-in person has a provider, an anonymous account none.
+      return (await getAuth().getUser(uid)).providerData.length === 0;
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === "auth/user-not-found") return true;
+      if (attempt >= tries) {
+        console.warn("Upload check: Auth did not say whether the uploader is a guest; the upload is kept", String(code ?? error));
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pauseMs * attempt));
+    }
+  }
 }
 
 /** A guest is offered to sign in this many uploads before the limit. */
