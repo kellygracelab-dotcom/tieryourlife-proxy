@@ -8,6 +8,7 @@ import { getStorage } from "firebase-admin/storage";
 import { storageMediaUrl } from "./publicMedia";
 import { isAnimated } from "./pictureBytes";
 import { chargeVision } from "./visionBudget";
+import { noteVisionLooks } from "./spendReserve";
 import { decideSafe, edgeMetaFor, onTheEdge, readEdgeMeta, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
 import { isDemoEmulator, SAFE_VERDICT } from "./emulator";
 import { deleteFilesOrQueue, deletePrefixesOrQueue } from "./pictureDeletions";
@@ -98,6 +99,8 @@ async function visionAnnotate(images: Buffer[]): Promise<(SafeSearchVerdict | nu
       features: [{ type: "SAFE_SEARCH_DETECTION" }],
     })),
   });
+  // Counted for the project's reserve (PX26); a required look is never refused by it, and counting never fails it.
+  await noteVisionLooks(images.length);
 
   return (response.responses ?? []).map((one) => {
     const found = one.safeSearchAnnotation;
