@@ -94,6 +94,11 @@ export class FakeQuery {
   doc(id?: string): FakeDoc {
     return new FakeDoc(this.db, `${this.path}/${id ?? `auto${++this.db.autoIds}`}`);
   }
+  async add(data: Data): Promise<FakeDoc> {
+    const ref = this.doc();
+    await ref.set(data);
+    return ref;
+  }
   where(field: string, op: string, value: unknown): FakeQuery {
     return new FakeQuery(this.db, this.path, [...this.filters, { field, op, value }], this.max, this.order);
   }

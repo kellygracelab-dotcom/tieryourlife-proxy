@@ -10,6 +10,8 @@ import { isAnimated } from "./pictureBytes";
 import { chargeVision } from "./visionBudget";
 import { decideSafe, edgeMetaFor, onTheEdge, readEdgeMeta, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
 import { isDemoEmulator, SAFE_VERDICT } from "./emulator";
+import { deleteFilesOrQueue, deletePrefixesOrQueue } from "./pictureDeletions";
+import type { WebCdnPurge } from "./webCdnPurge";
 
 /** Where a person's own pictures live, readable by them alone. */
 export function privatePath(uid: string, pictureId: string): string {
@@ -331,6 +333,11 @@ export async function discardPublished(listId: string, bucket: FolderDeleter = g
   await Promise.all(publicFoldersOf(listId).map((prefix) => bucket.deleteFiles({ prefix, force: true })));
 }
 
+/** The same, a folder that fails kept in `pictureDeletions` for the retries instead of failing the caller (B04). */
+export async function discardPublishedOrQueue(listId: string, reason: WebCdnPurge["reason"], bucket: FolderDeleter = getStorage().bucket()): Promise<void> {
+  await deletePrefixesOrQueue(publicFoldersOf(listId), { listId, reason }, bucket);
+}
+
 const PUBLISHED_FILE = /\/o\/published%2F([^/?#%]+)%2F([^/?#]+)/i;
 
 /**
@@ -446,23 +453,23 @@ export function pictureNameOf(nameInFolder: string): string {
   return nameInFolder.slice(nameInFolder.lastIndexOf("/") + 1);
 }
 
-/** The copies of [originalListId]'s pictures in each of [copyListIds], deleted; the paths of those deleted. */
+/**
+ * The copies of [originalListId]'s pictures in each of [copyListIds], deleted; the paths of those deleted.
+ * One whose deletion fails is kept in `pictureDeletions` and tried again (src/pictureDeletions.ts, B04).
+ */
 export async function discardCopiesIn(
   copyListIds: string[],
   originalListId: string,
   bucket: FolderLister = getStorage().bucket(),
   copied: (fileName: string, originalListId: string) => boolean = isCopiedFrom,
+  reason: WebCdnPurge["reason"] = "withdrawn",
 ): Promise<string[]> {
   const deleted = await Promise.all(
     copyListIds.map(async (id) => {
       const prefix = `published/${id}/`;
       const [files] = await bucket.getFiles({ prefix });
-      const gone = await Promise.all(
-        files
-          .filter((file) => copied(pictureNameOf(file.name.slice(prefix.length)), originalListId))
-          .map((file) => file.delete().then(() => file.name, () => null)),
-      );
-      return gone.filter((name): name is string => name !== null);
+      const mine = files.filter((file) => copied(pictureNameOf(file.name.slice(prefix.length)), originalListId));
+      return await deleteFilesOrQueue(mine, { listId: originalListId, reason });
     }),
   );
   return deleted.flat();
