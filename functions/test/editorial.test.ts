@@ -26,14 +26,14 @@ describe("EDITORIAL_UID", () => {
 
 describe("editorialByline", () => {
   it("is the house: anonymous, with no name and no face, and remembers who spoke for it", () => {
-    assert.deepEqual(editorialByline("moderator"), { uid: EDITORIAL_UID, name: "", photoUrl: null, speaker: "moderator" });
+    assert.deepEqual(editorialByline("moderator"), { uid: EDITORIAL_UID, name: "", photoUrl: null, speaker: "moderator", nameMissing: false });
   });
 });
 
 describe("bylineOf", () => {
   it("is the person publishing, Anonymous while they have no name", () => {
     const identity = { uid: "u1", isAnonymous: false, name: null, picture: "https://p/face.jpg", email: null, banKeys: [] };
-    assert.deepEqual(bylineOf(identity), { uid: "u1", name: "Anonymous", photoUrl: "https://p/face.jpg", speaker: null });
+    assert.deepEqual(bylineOf(identity), { uid: "u1", name: "Anonymous", photoUrl: "https://p/face.jpg", speaker: null, nameMissing: true });
   });
 });
 

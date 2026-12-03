@@ -134,6 +134,7 @@ describe("the author's placing at the head of the sheet", () => {
     assert.deepEqual(authorRanking(list, 1234, { uid: "reader", isAnonymous: false }), {
       uid: "author",
       authorName: "Ann",
+      authorNameMissing: false,
       authorPhotoUrl: "https://example.test/ann.png",
       arrangement: [1, null, 0, 1, null],
       rows: [[2], [0, 3]],
