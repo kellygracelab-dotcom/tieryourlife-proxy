@@ -37,6 +37,24 @@ export function picturesOfBoard(board: Record<string, unknown>, uid: string): st
 }
 
 /**
+ * The account's own picture ids a Continue entry (`accounts/{uid}/started/{listId}`, `started.ts`) shows: its
+ * `picture` and `pictures`, by address. A list begun from the account's own board may show its uploads there
+ * (Codex audit PX23, 03.12.2026).
+ */
+export function picturesOfStarted(entry: Record<string, unknown>, uid: string): string[] {
+  const urls = [entry.picture, ...(Array.isArray(entry.pictures) ? entry.pictures : [])];
+  return urls.flatMap((url) => {
+    if (typeof url !== "string") return [];
+    try {
+      const id = ownPictureIdOf(url, uid);
+      return id === null ? [] : [id];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
  * How long an own picture no kept board names stays before it goes (20.11.2026). A board can live only on
  * a device -- not yet synced, kept offline, or beyond the account's limit -- and the server never sees it;
  * deleting its pictures after a day left those cards empty. The sweep marks such a picture first

@@ -32,7 +32,7 @@ function dbReading(reads: Record<string, unknown>[][]) {
   const db = {
     collection: () => ({
       doc: () => ({
-        collection: () => ({
+        collection: (name: string) => name !== "boards" ? { get: async () => ({ forEach: () => undefined }) } : ({
           get: async () => {
             const boards = reads[Math.min(read, reads.length - 1)];
             read += 1;
