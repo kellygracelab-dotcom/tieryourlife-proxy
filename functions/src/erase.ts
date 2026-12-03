@@ -13,6 +13,7 @@ import { keepBanPastErasure } from "./banIdentities";
 import { markErased } from "./auth";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 import { PENDING_UPDATES } from "./updateReview";
+import { finishUnpublishing, realUnpublishingTools, UNPUBLISHINGS } from "./unpublishing";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -120,6 +121,10 @@ export async function eraseAccount(uid: string): Promise<void> {
   } finally {
     if (listIds.length > 0) await notePurge({ listId: listIds[0], listIds, reason: "erased", paths: gone }, realPurgeNoteTools(), { now: false });
   }
+
+  // A list they withdrew whose pictures and rankings were not all gone yet (src/unpublishing.ts).
+  const unfinished = await db.collection(UNPUBLISHINGS).where("authorUid", "==", uid).get();
+  for (const doc of unfinished.docs) await finishUnpublishing(doc.id, realUnpublishingTools());
 
   // Everything that names them, then the follows a count stands on.
   for (const named of NAMED_IN) {

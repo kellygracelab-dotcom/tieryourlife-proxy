@@ -122,6 +122,14 @@ export class FakeQuery {
   select(): FakeQuery {
     return this;
   }
+  /** Every document directly here, also one that only has documents under it, as Firestore lists them. */
+  async listDocuments(): Promise<FakeDoc[]> {
+    const ids = new Set<string>();
+    for (const path of this.db.docs.keys()) {
+      if (path.startsWith(`${this.path}/`)) ids.add(path.slice(this.path.length + 1).split("/")[0]);
+    }
+    return [...ids].sort().map((id) => new FakeDoc(this.db, `${this.path}/${id}`));
+  }
   async get() {
     const docs = [...this.db.docs.keys()]
       .filter((path) => path.startsWith(`${this.path}/`) && !path.slice(this.path.length + 1).includes("/"))
@@ -234,6 +242,12 @@ export class FakeDb {
   }
   batch(): FakeBatch {
     return new FakeBatch();
+  }
+  /** The document and everything under it. */
+  async recursiveDelete(ref: FakeDoc): Promise<void> {
+    for (const path of [...this.docs.keys()]) {
+      if (path === ref.path || path.startsWith(`${ref.path}/`)) this.write("delete", path, undefined);
+    }
   }
   async getAll(...refs: FakeDoc[]): Promise<FakeSnapshot[]> {
     this.reads += refs.length;

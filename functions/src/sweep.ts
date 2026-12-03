@@ -5,6 +5,8 @@ import { decideSweep, lastSeen } from "./guests";
 import { sweepExpiredBans } from "./banIdentities";
 import { countAccount, emptyAccounts, saveAccountCounts, sweepStats } from "./stats";
 import { importCrashlytics } from "./crashlytics";
+import { sweepDailyCounters, sweepSearchMisses } from "./dailyCounters";
+import { deletePrefixesOrQueue } from "./pictureDeletions";
 
 /** Firebase's own ceiling for one page of users, and for one batch delete. */
 const PAGE_SIZE = 1000;
@@ -43,6 +45,13 @@ export const sweepGuests = onSchedule(
     await sweepStats(nowMs)
       .then((swept) => console.log(`Statistics sweep: ${swept.gates} days of gates, ${swept.searchDays} days of searches removed`))
       .catch((error) => console.error("Statistics sweep failed", error));
+    // Per-account daily counts past yesterday and searches nothing answered past ninety days (`dailyCounters.ts`).
+    await sweepDailyCounters(nowMs)
+      .then((days) => console.log(`Daily counters sweep: ${days} days removed`))
+      .catch((error) => console.error("Daily counters sweep failed", error));
+    await sweepSearchMisses(nowMs)
+      .then((removed) => console.log(`Search misses sweep: ${removed} removed`))
+      .catch((error) => console.error("Search misses sweep failed", error));
     // Google's crash numbers from the Crashlytics export (`crashlytics.ts`); waits quietly until it exists.
     console.log(`Crashlytics import: ${await importCrashlytics(nowMs)}`);
     const auth = getAuth();
@@ -74,6 +83,8 @@ export const sweepGuests = onSchedule(
     // The ledger row outlives the identity otherwise, and nothing can ever
     // reach it again: an anonymous account cannot be signed back into.
     await forgetLedgerRows(new Set(deleted));
+    // Photographs a guest uploaded: no board of theirs can be kept, so no picture sweep reaches them (PX12).
+    await forgetGuestUploads(deleted);
 
     console.log(`Guest sweep: deleted ${deleted.length} of ${doomed.length} abandoned guests${kept > 0 ? `, ${kept} kept as they linked an account or came back since the listing` : ""}`);
     if (failures.length > 0) {
@@ -122,6 +133,13 @@ function toCandidate(user: UserRecord, nowMs: number) {
     anonymous: user.providerData.length === 0,
     lastSeenMs: lastSeen(user.metadata, nowMs),
   };
+}
+
+/** Each swept guest's own uploads, `users/{uid}/`; a folder that cannot be deleted now is kept for the retries. */
+export async function forgetGuestUploads(uids: readonly string[], bucket?: Parameters<typeof deletePrefixesOrQueue>[2]): Promise<void> {
+  for (let at = 0; at < uids.length; at += 50) {
+    await deletePrefixesOrQueue(uids.slice(at, at + 50).map((uid) => `users/${uid}/`), { listId: "", reason: "erased" }, bucket);
+  }
 }
 
 async function forgetLedgerRows(uids: Set<string>): Promise<void> {
