@@ -807,7 +807,7 @@ Nothing is sold or given to advertisers, and no analytics company is involved. N
 
 The Proxy's log lines carry no names and no search words, except a uid in three rare lines (a guest's credits moved to an account, the guest sweep of a guest with credits, a failed picture sweep path). The platform logs every request by itself: address, user agent and the URL with its query (a search's words). Cloud Logging's retention is the project's setting, not code.
 
-Records with no person in them, or kept briefly: `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`.
+Records with no person in them, or kept briefly: `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`, `projectSpend` (counts by the month only).
 
 ### After erasing an account
 
