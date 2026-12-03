@@ -64,6 +64,7 @@ export class FakeDoc {
     return new FakeQuery(this.db, `${this.path}/${name}`);
   }
   async get(): Promise<FakeSnapshot> {
+    this.db.reads += 1;
     return this.db.snapshot(this);
   }
   /** With `merge`, each top-level field sent replaces only that field, as Firestore merges a map it is sent whole. */
@@ -89,7 +90,8 @@ export class FakeQuery {
     private readonly path: string,
     private readonly filters: Filter[] = [],
     private readonly max: number = Infinity,
-    private readonly order: { field: string; direction: "asc" | "desc" } | null = null,
+    private readonly order: Order[] = [],
+    private readonly after: unknown[] | null = null,
   ) {}
   doc(id?: string): FakeDoc {
     return new FakeDoc(this.db, `${this.path}/${id ?? `auto${++this.db.autoIds}`}`);
@@ -100,14 +102,22 @@ export class FakeQuery {
     return ref;
   }
   where(field: string, op: string, value: unknown): FakeQuery {
-    return new FakeQuery(this.db, this.path, [...this.filters, { field, op, value }], this.max, this.order);
+    return new FakeQuery(this.db, this.path, [...this.filters, { field, op, value }], this.max, this.order, this.after);
   }
   limit(max: number): FakeQuery {
-    return new FakeQuery(this.db, this.path, this.filters, max, this.order);
+    return new FakeQuery(this.db, this.path, this.filters, max, this.order, this.after);
   }
-  /** Ordered by one field (numbers, or anything with `toMillis`), ties by path as before. */
-  orderBy(field: string, direction: "asc" | "desc" = "asc"): FakeQuery {
-    return new FakeQuery(this.db, this.path, this.filters, this.max, { field, direction });
+  /**
+   * Ordered by numbers, anything with `toMillis` (a Timestamp to its nanosecond), strings, or the document id
+   * (`FieldPath.documentId()`); ties by path as before. As Firestore, a document without an ordered field is
+   * left out once there are two or more fields to order by.
+   */
+  orderBy(field: string | { toString(): string }, direction: "asc" | "desc" = "asc"): FakeQuery {
+    return new FakeQuery(this.db, this.path, this.filters, this.max, [...this.order, { field: String(field), direction }], this.after);
+  }
+  /** Carries on after these values of the ordered fields, in their order. */
+  startAfter(...values: unknown[]): FakeQuery {
+    return new FakeQuery(this.db, this.path, this.filters, this.max, this.order, values);
   }
   select(): FakeQuery {
     return this;
@@ -126,14 +136,43 @@ export class FakeQuery {
       .sort()
       .map((path) => this.db.snapshot(new FakeDoc(this.db, path)))
       .filter((doc) => this.filters.every((filter) => matches(doc.get(filter.field), filter)))
-      .sort((a, b) => {
-        if (this.order === null) return 0;
-        const at = (doc: FakeSnapshot) => millisOf(doc.get(this.order!.field)) ?? -Infinity;
-        return this.order.direction === "desc" ? at(b) - at(a) : at(a) - at(b);
-      })
+      .filter((doc) => this.order.length < 2 || this.order.every((order) => order.field === DOCUMENT_ID || doc.get(order.field) !== undefined))
+      .sort((a, b) => compareBy(this.order, valuesOf(this.order, a), valuesOf(this.order, b)))
+      .filter((doc) => this.after === null || compareBy(this.order, valuesOf(this.order, doc), this.after) > 0)
       .slice(0, this.max);
+    this.db.reads += docs.length;
     return { docs, empty: docs.length === 0, size: docs.length };
   }
+}
+
+type Order = { field: string; direction: "asc" | "desc" };
+const DOCUMENT_ID = "__name__";
+
+function valuesOf(order: Order[], doc: FakeSnapshot): unknown[] {
+  return order.map(({ field }) => (field === DOCUMENT_ID ? doc.id : doc.get(field)));
+}
+
+function compareBy(order: Order[], left: unknown[], right: unknown[]): number {
+  for (let at = 0; at < order.length; at += 1) {
+    const sign = order[at].direction === "desc" ? -1 : 1;
+    const [a, b] = [left[at], right[at]];
+    if (typeof a === "string" && typeof b === "string") {
+      if (a !== b) return sign * (a < b ? -1 : 1);
+      continue;
+    }
+    const difference = (exactOf(a) ?? -Infinity) - (exactOf(b) ?? -Infinity);
+    if (difference !== 0 && !Number.isNaN(difference)) return sign * difference;
+  }
+  return 0;
+}
+
+/** A Timestamp to its nanosecond (as milliseconds with a fraction), a number as it is. */
+function exactOf(value: unknown): number | undefined {
+  const stamp = value as { seconds?: unknown; nanoseconds?: unknown } | undefined;
+  if (stamp !== null && typeof stamp === "object" && typeof stamp.seconds === "number" && typeof stamp.nanoseconds === "number") {
+    return stamp.seconds * 1000 + stamp.nanoseconds / 1e6;
+  }
+  return millisOf(value);
 }
 
 function millisOf(value: unknown): number | undefined {
@@ -177,6 +216,8 @@ class FakeBatch {
 export class FakeDb {
   readonly docs = new Map<string, Data>();
   readonly log: string[] = [];
+  /** Documents read, as Firestore bills them: each one a query, `get` or `getAll` returned. */
+  reads = 0;
   autoIds = 0;
   private clock = 0;
   private readonly times = new Map<string, number>();
@@ -209,6 +250,7 @@ export class FakeDb {
     }
   }
   async getAll(...refs: FakeDoc[]): Promise<FakeSnapshot[]> {
+    this.reads += refs.length;
     return refs.map((ref) => this.snapshot(ref));
   }
   /** Transactions run one at a time, as Firestore's retries make them look to each other. */
