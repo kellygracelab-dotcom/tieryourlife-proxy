@@ -9,7 +9,7 @@
  * Whoever changed it later on their device wins a disagreement, and the other
  * is handed what the account keeps rather than losing it silently.
  */
-import { getFirestore, type DocumentReference } from "firebase-admin/firestore";
+import { getFirestore } from "firebase-admin/firestore";
 import type { Response } from "express";
 import { ERASED_ACCOUNTS, type Identity } from "./auth";
 import {
@@ -348,25 +348,48 @@ async function readAll(response: Response, identity: Identity, sinceRaw: string 
   const snapshot = since === null ? await collection.get() : await collection.where("updatedAt", ">", since).get();
   const started: StartedWire[] = [];
   const removed: StartedWire[] = [];
-  const outdated: DocumentReference[] = [];
+  const outdated: string[] = [];
   for (const doc of snapshot.docs) {
     if (doc.id === STARTED_CLOCK) continue;
     const stored = doc.data() as StartedDocument;
     if (stored.removed && now - stored.updatedAt > STARTED_MARK_LIFETIME_MS) {
-      outdated.push(doc.ref);
+      outdated.push(doc.id);
       continue;
     }
     (stored.removed ? removed : started).push(toStartedWire(doc.id, stored, now));
   }
   // Marks a month old have done their work; they go as they are read.
-  if (outdated.length > 0) {
-    const batch = getFirestore().batch();
-    outdated.slice(0, 400).forEach((ref) => batch.delete(ref));
-    await batch.commit().catch((error) => console.warn("Old begun-list marks not removed", error));
-  }
+  if (outdated.length > 0) await dropExpiredMarks(identity.uid, outdated, now);
   const newestFirst = (a: StartedWire, b: StartedWire) => b.changedAt - a.changedAt;
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({ started: started.sort(newestFirst), removed: removed.sort(newestFirst), now });
+}
+
+/** How many month-old marks one read removes; the rest go on the next reads. */
+export const EXPIRED_MARKS_PER_READ = 50;
+
+/**
+ * Removes the named marks that are still marks a month old when they are deleted (Codex audit PX27, B06,
+ * 03.12.2026): each is read again in its own transaction, so a list begun again under the same id between
+ * the read and the deletion stays, with its new version. The number removed; a failure is logged, not thrown.
+ */
+export async function dropExpiredMarks(uid: string, listIds: string[], nowMs: number): Promise<number> {
+  const db = getFirestore();
+  const results = await Promise.allSettled(
+    listIds.slice(0, EXPIRED_MARKS_PER_READ).map((listId) =>
+      db.runTransaction(async (transaction) => {
+        const ref = startedOf(uid).doc(listId);
+        const fresh = await transaction.get(ref);
+        const stored = fresh.exists ? (fresh.data() as StartedDocument) : null;
+        if (stored === null || !stored.removed || nowMs - stored.updatedAt <= STARTED_MARK_LIFETIME_MS) return false;
+        transaction.delete(ref);
+        return true;
+      }),
+    ),
+  );
+  const failed = results.filter((result) => result.status === "rejected");
+  if (failed.length > 0) console.warn("Old begun-list marks not removed", failed.length, (failed[0] as PromiseRejectedResult).reason);
+  return results.filter((result) => result.status === "fulfilled" && result.value).length;
 }
 
 async function readOne(response: Response, identity: Identity, listId: string): Promise<void> {

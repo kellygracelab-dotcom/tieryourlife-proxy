@@ -270,6 +270,7 @@ import { decideApproveAsTopic, decideMergeIntoTopic, mergeTopicId, nameClashOf, 
 import { adminKeeps, publishedByFor, readAdminListsQuery, readsBySection } from "./adminLists";
 import { holdStaffMoves, readMovedByStaff, recordStaffMove, stillMoved, type MovedByStaff } from "./staffMoves";
 import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search";
+import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
@@ -4540,6 +4541,41 @@ function toRanking(data: StoredRanking, viewer: { mine: boolean; likedByMe: bool
  * website's visitors' rankings, which have no account behind them, are left
  * out before anything is counted, so nothing about them reaches a cursor.
  */
+/** Where a ranking stands in the sheet's order. */
+function rankingKeyOf(doc: FirebaseFirestore.DocumentSnapshot): RankingKey {
+  const at = doc.get("updatedAt") as Timestamp | undefined;
+  return { id: doc.id, likeCount: readLikeCount(doc.get("likeCount")), seconds: at?.seconds ?? 0, nanoseconds: at?.nanoseconds ?? 0 };
+}
+
+/**
+ * One page of a list's rankings in the sheet's order (`compareRankings`: the most liked, the newest, the id),
+ * after [cursor], and the place of its last one when there are more. Firestore orders them by the index on
+ * listId, likeCount, updatedAt and the id, so a page costs its own 30 documents and one more to know there are
+ * more, however many rankings the list has (Codex audit PX13, 03.12.2026; before, every page read up to 2000).
+ * The website's account-less rankings carry no `likeCount` and so are not in this order at all. Until the
+ * index is built (`FAILED_PRECONDITION`), the old way: the newest [MAX_RANKINGS_ORDERED] put in order here.
+ */
+async function rankingsPageOf(listId: string, cursor: RankingKey | null): Promise<{ page: FirebaseFirestore.DocumentSnapshot[]; next: RankingKey | null }> {
+  const db = getFirestore();
+  const collection = db.collection(RANKINGS);
+  const ordered = collection.where("listId", "==", listId).orderBy("likeCount", "desc").orderBy("updatedAt", "desc").orderBy(FieldPath.documentId(), "asc");
+  const from = cursor === null ? ordered : ordered.startAfter(cursor.likeCount, new Timestamp(cursor.seconds, cursor.nanoseconds), cursor.id);
+  try {
+    const read = await from.limit(RANKINGS_PAGE_SIZE + 1).get();
+    const page = read.docs.slice(0, RANKINGS_PAGE_SIZE);
+    const last = page[page.length - 1];
+    return { page: page.filter((doc) => isOwnedRanking(doc.data())), next: read.size > RANKINGS_PAGE_SIZE && last !== undefined ? rankingKeyOf(last) : null };
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 9) throw error;
+    console.warn("Rankings index not ready, ordering in memory", listId);
+  }
+  const placed = await collection.where("listId", "==", listId).orderBy("updatedAt", "desc").select("uid", "likeCount", "updatedAt").limit(MAX_RANKINGS_ORDERED).get();
+  const keys = placed.docs.filter((doc) => isOwnedRanking(doc.data())).map(rankingKeyOf);
+  const { page, next } = rankingsPage(keys, cursor, RANKINGS_PAGE_SIZE);
+  const docs = page.length === 0 ? [] : await db.getAll(...page.map((key) => collection.doc(key.id)));
+  return { page: docs.filter((doc) => doc.exists && isOwnedRanking(doc.data() ?? {})), next };
+}
+
 export async function readRankings(response: Response, identity: Identity, listId: string, after: string | null, withAuthor: boolean): Promise<void> {
   const db = getFirestore();
   const cursor = after === null ? null : readLikeCursor(after);
@@ -4547,14 +4583,14 @@ export async function readRankings(response: Response, identity: Identity, listI
     response.status(409).json({ error: "That page is gone", code: "CURSOR_GONE" });
     return;
   }
-  const collection = db.collection(RANKINGS);
   // The list is read for every page, first or next, with its author or
   // without: a hidden list's rankings are as hidden as the list is when it is
   // opened (`readOne`), and a list that is gone has none (B03, 03.12.2026).
   // Both reads go together; nothing of the rankings is sent before the list is known.
-  const [doc, placed] = await Promise.all([
-    readTakenFrom(listId) === null ? Promise.resolve(null) : db.collection(PUBLISHED).doc(listId).get(),
-    collection.where("listId", "==", listId).orderBy("updatedAt", "desc").select("uid", "likeCount", "updatedAt").limit(MAX_RANKINGS_ORDERED).get(),
+  const known = readTakenFrom(listId) !== null;
+  const [doc, found] = await Promise.all([
+    known ? db.collection(PUBLISHED).doc(listId).get() : Promise.resolve(null),
+    known ? rankingsPageOf(listId, cursor) : Promise.resolve({ page: [], next: null }),
   ]);
   const data = doc?.exists ? (doc.data() as StoredList) : null;
   const own = data !== null && !identity.isAnonymous && identity.uid === data.authorUid;
@@ -4564,17 +4600,10 @@ export async function readRankings(response: Response, identity: Identity, listI
     return;
   }
   const author = withAuthor && after === null ? authorRanking(data, data.updatedAt?.toMillis() ?? 0, identity) : null;
-  const keys: RankingKey[] = placed.docs.filter((doc) => isOwnedRanking(doc.data())).map((doc) => {
-    const at = doc.get("updatedAt") as Timestamp | undefined;
-    return { id: doc.id, likeCount: readLikeCount(doc.get("likeCount")), seconds: at?.seconds ?? 0, nanoseconds: at?.nanoseconds ?? 0 };
-  });
-  const { page, next } = rankingsPage(keys, cursor, RANKINGS_PAGE_SIZE);
-  const [docs, likes] = await Promise.all([
-    page.length === 0 ? [] : db.getAll(...page.map((key) => collection.doc(key.id))),
-    page.length === 0 || identity.isAnonymous ? [] : db.getAll(...page.map((key) => db.collection(RANKING_LIKES).doc(likeId(identity.uid, key.id)))),
-  ]);
-  const liked = new Set(page.filter((_, at) => likes[at]?.exists === true).map((key) => key.id));
-  const rankings = docs.filter((doc) => doc.exists && isOwnedRanking(doc.data() ?? {})).map((doc) => {
+  const { page, next } = found;
+  const likes = page.length === 0 || identity.isAnonymous ? [] : await db.getAll(...page.map((ranking) => db.collection(RANKING_LIKES).doc(likeId(identity.uid, ranking.id))));
+  const liked = new Set(page.filter((_, at) => likes[at]?.exists === true).map((ranking) => ranking.id));
+  const rankings = page.map((doc) => {
     const data = doc.data() as StoredRanking;
     return toRanking(data, { mine: !identity.isAnonymous && data.uid === identity.uid, likedByMe: liked.has(doc.id) });
   });
@@ -6628,7 +6657,9 @@ async function approveList(response: Response, identity: Identity, listId: strin
  */
 async function routeSearchMisses(method: string, body: unknown, response: Response, identity: Identity): Promise<void> {
   if (method === "POST") {
-    const miss = missOf((body as { q?: unknown } | null)?.q);
+    // As the search statistics: nothing that looks like an e-mail address or a phone number (PX12).
+    const asked = (body as { q?: unknown } | null)?.q;
+    const miss = countableSearch(asked) === null ? null : missOf(asked);
     if (miss !== null) {
       await getFirestore()
         .collection(SEARCH_MISSES)
