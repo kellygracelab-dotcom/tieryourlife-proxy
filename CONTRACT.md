@@ -653,7 +653,7 @@ When a legacy writer omits retained origin/choice/source-index metadata, the com
 - `rows`: exactly `tierCount` arrays of card positions `0..itemCount-1`, each position at most once over all rows. `labels?`: exactly `tierCount` entries, each ≤ 60 characters or `null` (the list's own word; an empty one is read as `null`). `poolOrder?`: distinct positions. `placed`: the sum of the rows' lengths, the server's.
 - `play`: a game over the list, the board `play` format and rules (`readPlay`, 30 days from its last write, `null` after), with the list's own names: a card is its position in the published list's `items` as a decimal string (`"0"`, `"17"`), a tier its position in `tiers` as a string, the pool `"pool"`; any other id is `400 INVALID detail: "play"`.
 
-**Tombstone**: `{listId, updatedAt, changedAt, removed: "discard" | "saved" | "done" | "evicted"}`, nothing else kept. Kept 30 days (`PLAY_LIFETIME_MS`) from its `updatedAt`, then removed when read.
+**Tombstone**: `{listId, updatedAt, changedAt, removed: "discard" | "saved" | "done" | "evicted"}`, nothing else kept. Kept 30 days (`PLAY_LIFETIME_MS`) from its `updatedAt`, then removed when read: at most 50 per read, each read again as it goes, so a list begun again under the same id in between stays (since 03.12.2026, Codex audit PX27).
 
 **`GET /boards/started?since=`**: `200 {started: StartedList[], removed: Tombstone[], now}`, each newest `changedAt` first, `now` the server's time. Without `since`, everything; with it (a whole number, else `400 INVALID detail: "since"`), only those with `updatedAt > since`. A device keeps the largest `updatedAt` it has seen and sends it next time.
 
