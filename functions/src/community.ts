@@ -270,6 +270,7 @@ import { decideApproveAsTopic, decideMergeIntoTopic, mergeTopicId, nameClashOf, 
 import { adminKeeps, publishedByFor, readAdminListsQuery, readsBySection } from "./adminLists";
 import { holdStaffMoves, readMovedByStaff, recordStaffMove, stillMoved, type MovedByStaff } from "./staffMoves";
 import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search";
+import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
@@ -6622,7 +6623,9 @@ async function approveList(response: Response, identity: Identity, listId: strin
  */
 async function routeSearchMisses(method: string, body: unknown, response: Response, identity: Identity): Promise<void> {
   if (method === "POST") {
-    const miss = missOf((body as { q?: unknown } | null)?.q);
+    // As the search statistics: nothing that looks like an e-mail address or a phone number (PX12).
+    const asked = (body as { q?: unknown } | null)?.q;
+    const miss = countableSearch(asked) === null ? null : missOf(asked);
     if (miss !== null) {
       await getFirestore()
         .collection(SEARCH_MISSES)
