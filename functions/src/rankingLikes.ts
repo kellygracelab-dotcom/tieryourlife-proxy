@@ -137,6 +137,7 @@ export function rankingsPage<T extends RankingKey>(rankings: readonly T[], after
 export interface AuthoredList {
   authorUid: string;
   authorName: string;
+  authorNameMissing?: boolean;
   authorPhotoUrl?: string | null;
   anonymous?: boolean;
   tiers?: unknown[];
@@ -161,6 +162,7 @@ export function authorRanking(list: AuthoredList, updatedAtMs: number, reader: {
   return {
     uid: shown.authorUid,
     authorName: shown.authorName,
+    authorNameMissing: shown.authorNameMissing,
     authorPhotoUrl: shown.authorPhotoUrl,
     arrangement,
     rows,
