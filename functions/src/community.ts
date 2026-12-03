@@ -14,7 +14,7 @@ import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
-import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
@@ -4209,8 +4209,13 @@ async function rank(
   const list = db.collection(PUBLISHED).doc(listId);
   const ranking = db.collection(RANKINGS).doc(`${listId}_${identity.uid}`);
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
+  // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+  if (isDemoEmulator() && (await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(identity.uid).get()).exists) await markErased(identity.uid);
   let shownBefore: string[] = [];
   const outcome = await db.runTransaction(async (transaction) => {
+    // An erasure that began since the sign-in was checked: nothing of this account is written now (QA Д1,
+    // 03.12.2026: an unchanged copy published as a ranking just before DELETE /boards/account outlived it).
+    if (await erasedWithin(transaction, identity.uid)) return "erased";
     const [source, existing] = await Promise.all([transaction.get(list), transaction.get(ranking)]);
     if (boardUid) {
       const board = await transaction.get(db.collection("accounts").doc(identity.uid).collection("boards").doc(boardUid));
@@ -4243,6 +4248,12 @@ async function rank(
     }
     return "saved";
   });
+  if (outcome === "erased") {
+    // The face this request may have copied after the erasure cleared the folder goes too.
+    await dropFacesOfErased(identity.uid);
+    response.status(401).json(ACCOUNT_ERASED_BODY);
+    return;
+  }
   if (outcome !== "saved") return publicationRefused(response, outcome === "changed" ? { code: "LIST_CHANGED" } : { code: "INVALID", detail: "sourceIndex" });
   // Retired, not deleted (B20, 03.12.2026): boards and Continue entries that copied the ranking may still
   // show them. The daily upkeep deletes each 30 days on, once nothing names it (CONTRACT.md, "Copies a list stops showing").
@@ -4840,7 +4851,7 @@ async function resolveAttachment(identity: Identity, request: TopicRequest, chos
  * would otherwise leave every list they had already published showing whoever
  * they used to be.
  */
-async function refreshAuthor(response: Response, identity: Identity): Promise<void> {
+export async function refreshAuthor(response: Response, identity: Identity): Promise<void> {
   if (identity.isAnonymous) {
     response.status(403).json({ error: "Sign in first", code: "NOT_SIGNED_IN" });
     return;
@@ -4854,12 +4865,18 @@ async function refreshAuthor(response: Response, identity: Identity): Promise<vo
   }
 
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
+  // A waiting Update's copy of the byline too, so approving it later does not bring the old one back
+  // (Codex audit PX15, B12, 03.12.2026). Its anonymity is the author's choice in that Update and stays.
+  const waiting = await db.collection(PENDING_UPDATES).where("authorUid", "==", identity.uid).get();
   const batch = db.batch();
   for (const doc of mine.docs) {
     batch.update(doc.ref, {
       authorName: identity.name ?? "Anonymous",
       authorPhotoUrl: face,
     });
+  }
+  for (const doc of waiting.docs) {
+    batch.update(doc.ref, { "list.authorName": identity.name ?? "Anonymous", "list.authorPhotoUrl": face });
   }
   await batch.commit();
   response.status(200).json({ updated: mine.size });

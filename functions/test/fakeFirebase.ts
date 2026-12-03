@@ -60,6 +60,9 @@ export class FakeDoc {
   get id(): string {
     return this.path.slice(this.path.lastIndexOf("/") + 1);
   }
+  get parent(): FakeQuery {
+    return new FakeQuery(this.db, this.path.slice(0, this.path.lastIndexOf("/")));
+  }
   collection(name: string): FakeQuery {
     return new FakeQuery(this.db, `${this.path}/${name}`);
   }
@@ -95,6 +98,11 @@ export class FakeQuery {
   ) {}
   doc(id?: string): FakeDoc {
     return new FakeDoc(this.db, `${this.path}/${id ?? `auto${++this.db.autoIds}`}`);
+  }
+  /** The document a subcollection is under; null for a top-level collection. */
+  get parent(): FakeDoc | null {
+    const at = this.path.lastIndexOf("/");
+    return at < 0 ? null : new FakeDoc(this.db, this.path.slice(0, at));
   }
   async add(data: Data): Promise<FakeDoc> {
     const ref = this.doc();
