@@ -60,6 +60,9 @@ export class FakeDoc {
   get id(): string {
     return this.path.slice(this.path.lastIndexOf("/") + 1);
   }
+  get parent(): FakeQuery {
+    return new FakeQuery(this.db, this.path.slice(0, this.path.lastIndexOf("/")));
+  }
   collection(name: string): FakeQuery {
     return new FakeQuery(this.db, `${this.path}/${name}`);
   }
@@ -94,6 +97,11 @@ export class FakeQuery {
   doc(id?: string): FakeDoc {
     return new FakeDoc(this.db, `${this.path}/${id ?? `auto${++this.db.autoIds}`}`);
   }
+  /** The document a subcollection is under; null for a top-level collection. */
+  get parent(): FakeDoc | null {
+    const at = this.path.lastIndexOf("/");
+    return at < 0 ? null : new FakeDoc(this.db, this.path.slice(0, at));
+  }
   async add(data: Data): Promise<FakeDoc> {
     const ref = this.doc();
     await ref.set(data);
@@ -111,6 +119,10 @@ export class FakeQuery {
   }
   select(): FakeQuery {
     return this;
+  }
+  /** An aggregation, read alone or in a transaction. */
+  count() {
+    return { get: async () => { const size = (await this.get()).size; return { data: () => ({ count: size }) }; } };
   }
   /** Every document directly here, also one that only has documents under it, as Firestore lists them. */
   async listDocuments(): Promise<FakeDoc[]> {
@@ -216,7 +228,7 @@ export class FakeDb {
   async runTransaction<T>(work: (transaction: FakeBatch & { get: (ref: FakeDoc) => Promise<FakeSnapshot> }) => Promise<T>): Promise<T> {
     const run = this.transactions.then(async () => {
       const batch = new FakeBatch() as FakeBatch & { get: (ref: FakeDoc) => Promise<FakeSnapshot> };
-      batch.get = (ref) => ref.get();
+      batch.get = ((ref: { get: () => Promise<unknown> }) => ref.get()) as typeof batch.get;
       const result = await work(batch);
       await batch.commit();
       return result;
