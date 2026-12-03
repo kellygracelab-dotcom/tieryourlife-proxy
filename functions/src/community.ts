@@ -12,7 +12,7 @@ import { awaitsApproval, feedApprovalOn, inFeeds, noteCommunityReview, waitsOnPu
 import { doPublishAfter, queuePublishAfter, type PublishAfterJob } from "./publishAfter";
 import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
-import { notePurge, publishedFilesOf, realPurgeNoteTools, realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
+import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
@@ -159,7 +159,7 @@ import {
   type LikeRefusal,
   type RankingKey,
 } from "./rankingLikes";
-import { discardRankingRemains, discardRankingsOf } from "./rankingRemains";
+import { discardRankingRemains } from "./rankingRemains";
 import {
   ACTIVITY_WINDOW_MS,
   answerFor,
@@ -270,6 +270,7 @@ import { decideApproveAsTopic, decideMergeIntoTopic, mergeTopicId, nameClashOf, 
 import { adminKeeps, publishedByFor, readAdminListsQuery, readsBySection } from "./adminLists";
 import { holdStaffMoves, readMovedByStaff, recordStaffMove, stillMoved, type MovedByStaff } from "./staffMoves";
 import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search";
+import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
@@ -302,6 +303,7 @@ import { phaseClock } from "./phaseClock";
 import { countToday, nextDayMs } from "./dailyCount";
 import { routeUploadQuota } from "./uploadQuota";
 import { platformOf, routeAdminStats, routeClientStats, watchRequest } from "./stats";
+import { finishOwnUnpublishing, finishUnpublishing, realUnpublishingTools, unpublishingOf, unpublishingRecord } from "./unpublishing";
 import {
   cleanTopicName,
   refusedTopicLocale,
@@ -4931,6 +4933,8 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
   const doc = getFirestore().collection(PUBLISHED).doc(id);
   const existing = await doc.get();
   if (!existing.exists) {
+    // Gone already: a withdrawal of theirs that stopped halfway is finished now (src/unpublishing.ts).
+    await finishOwnUnpublishing(id, byline.uid, realUnpublishingTools());
     response.status(204).send();
     return;
   }
@@ -4941,6 +4945,8 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
   }
   const batch = getFirestore().batch();
   batch.delete(doc);
+  // What follows the list's removal, kept until it is all done.
+  batch.set(unpublishingOf(id), unpublishingRecord(id, stored.authorUid, Date.now()));
   // An Update of it waiting for staff goes with it.
   batch.delete(getFirestore().collection(PENDING_UPDATES).doc(id));
   // Withdrawing is the author's right; coming back as a new list out of sight of the queue is not,
@@ -4966,10 +4972,8 @@ async function unpublish(response: Response, identity: Identity, id: string, byl
   }
   await batch.commit();
   // Its own pictures go, and a note for the site's CDN stays, cleared within the hour (src/webCdnPurge.ts);
-  // copies other lists made of them stay theirs.
-  const own = await publishedFilesOf(id);
-  await discardPublished(id);
-  await Promise.all([notePurge({ listId: id, reason: "withdrawn", paths: own }, realPurgeNoteTools(), { now: false }), discardRankingsOf(id)]);
+  // copies other lists made of them stay theirs. Stopped halfway, it is finished later (src/unpublishing.ts).
+  await finishUnpublishing(id, realUnpublishingTools());
   response.status(204).send();
 }
 
@@ -6619,7 +6623,9 @@ async function approveList(response: Response, identity: Identity, listId: strin
  */
 async function routeSearchMisses(method: string, body: unknown, response: Response, identity: Identity): Promise<void> {
   if (method === "POST") {
-    const miss = missOf((body as { q?: unknown } | null)?.q);
+    // As the search statistics: nothing that looks like an e-mail address or a phone number (PX12).
+    const asked = (body as { q?: unknown } | null)?.q;
+    const miss = countableSearch(asked) === null ? null : missOf(asked);
     if (miss !== null) {
       await getFirestore()
         .collection(SEARCH_MISSES)
