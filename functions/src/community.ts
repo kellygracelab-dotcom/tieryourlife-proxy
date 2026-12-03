@@ -14,7 +14,7 @@ import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
-import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
@@ -3724,6 +3724,10 @@ async function publish(
     // it, as waiting twins always have, for a moderator to merge.
     // The e2e has the account erased here, after its sign-in was checked, as another phone could.
     if (isDemoEmulator() && document.title.includes(E2E_ERASED_DURING_WRITE)) await markErased(identity.uid);
+    // The e2e has the list hidden here, as a weighty report arriving meanwhile would (QA Д2).
+    if (isDemoEmulator() && existingId && (await db.collection(E2E_HIDE_DURING_WRITE_MARKS).doc(existingId).get()).exists) {
+      await collection.doc(existingId).update({ underReview: true });
+    }
     let revision = 0;
     // The same Update, written by its first sending: its answer is given again.
     const writtenBefore: { stored: StoredList | null; waiting: boolean } = { stored: null, waiting: false };
@@ -3767,7 +3771,14 @@ async function publish(
         ? pruneTranslations(current?.translations, translatableStrings(list)).translations
         : null;
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
-      const fields = { ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }), revision, sentKey };
+      const fields = {
+        ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
+        revision,
+        sentKey,
+        // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
+        // flag read before the transaction was written back over the hiding (QA Д2, 03.12.2026).
+        ...(current?.underReview === true ? { underReview: true } : {}),
+      };
       // A new Update of the author's ends the wait of the one before and any refusal's mark.
       const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
       // Held, the Update is kept apart and the list is left as it is but for the mark its author sees.
