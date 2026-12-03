@@ -47,6 +47,11 @@ export const E2E_WORDS_WORTH_A_LOOK: WordingVerdict = { sexual: 0.7, derogatory:
  * phone could (B01, 03.12.2026). Only the demo emulator reads it.
  */
 export const E2E_ERASED_DURING_WRITE = "e2e-erased-during-write";
+/**
+ * The same for a write whose words must match another list's (a ranking published as an unchanged copy, QA
+ * Д1): a document `{this}/{uid}` the e2e writes itself with the Admin SDK. Only the demo emulator reads it.
+ */
+export const E2E_ERASE_DURING_WRITE_MARKS = "e2eEraseDuringWrite";
 
 /** TMDB's answer to a search that found nothing. */
 export const EMPTY_TMDB_SEARCH = { page: 1, results: [], total_pages: 0, total_results: 0 };
