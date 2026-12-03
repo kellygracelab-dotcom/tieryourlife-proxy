@@ -3730,6 +3730,9 @@ async function publish(
     const earlier = await db.runTransaction(async (transaction) => {
       // An erasure that began since the sign-in was checked: nothing of this account is written now.
       if (await erasedWithin(transaction, identity.uid)) return ACCOUNT_ERASED;
+      // A topic the list joins now is there as it is written, or the list waits for the next try (Codex audit PX17, B15).
+      const joins = !(holdThis && existingId) && !(topicRef !== null && attachment.kind === "create") && topicId !== null && topicId !== (approved?.topicId ?? null);
+      if (joins && (await joinsGoneTopic(transaction, topicId))) return PUBLICATION_CHANGED;
       // The same board's first request got here first: its list stands, and this one writes nothing.
       if (fromBoard !== null) {
         const there = await transaction.get(fromBoard);
@@ -5670,7 +5673,15 @@ async function editTopic(response: Response, identity: Identity, topicId: string
 }
 
 /** The owner removing a topic no list carries any more; whoever followed it stops. */
-async function deleteTopic(response: Response, identity: Identity, topicId: string): Promise<void> {
+/**
+ * Whether the topic a list is about to join is gone, read in the publishing transaction: a topic deleted
+ * after the list's place was decided must not be named by it (Codex audit PX17, B15, 03.12.2026).
+ */
+export async function joinsGoneTopic(transaction: FirebaseFirestore.Transaction, topicId: string): Promise<boolean> {
+  return !(await transaction.get(getFirestore().collection(TOPICS).doc(topicId))).exists;
+}
+
+export async function deleteTopic(response: Response, identity: Identity, topicId: string): Promise<void> {
   const role = await roleOf(identity);
   if (role !== "owner") {
     response.status(403).json({ error: "Not yours", code: "NOT_YOURS", ...(role === null ? {} : { detail: "owner_only" }) });
@@ -5682,22 +5693,28 @@ async function deleteTopic(response: Response, identity: Identity, topicId: stri
   }
   const db = getFirestore();
   const ref = db.collection(TOPICS).doc(topicId);
-  const snapshot = await ref.get();
-  if (!snapshot.exists) {
+  // The topic read, its lists counted and the topic deleted in one transaction: a list published into it
+  // meanwhile is either counted here or finds it gone (`joinsGoneTopic`), so no list names a topic that is
+  // not there (Codex audit PX17, B15, 03.12.2026).
+  const outcome = await db.runTransaction(async (transaction): Promise<"gone" | "deleted" | number> => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return "gone";
+    const lists = (await transaction.get(db.collection(PUBLISHED).where("topicId", "==", topicId).count())).data().count;
+    if (!decideTopicDeletion(lists).ok) return lists;
+    const stored = snapshot.data() as StoredTopic;
+    transaction.delete(ref);
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "topic.delete", `${TOPICS}/${topicId}`, { name: stored.name, status: stored.status }, null));
+    return "deleted";
+  });
+  if (outcome === "gone") {
     response.status(404).json({ error: "No such topic", code: "NOT_FOUND" });
     return;
   }
-  const lists = await countWhere(PUBLISHED, "topicId", topicId);
-  if (!decideTopicDeletion(lists).ok) {
-    response.status(409).json({ error: "Lists still carry that topic", code: "NOT_EMPTY", detail: "lists", lists });
+  if (typeof outcome === "number") {
+    response.status(409).json({ error: "Lists still carry that topic", code: "NOT_EMPTY", detail: "lists", lists: outcome });
     return;
   }
   await deleteWhere(TOPIC_FOLLOWS, "topicId", topicId);
-  const stored = snapshot.data() as StoredTopic;
-  const batch = db.batch();
-  batch.delete(ref);
-  auditInBatch(batch, auditEntry(identity.uid, role, "topic.delete", `${TOPICS}/${topicId}`, { name: stored.name, status: stored.status }, null));
-  await batch.commit();
   // Public by address; with the topic gone nothing names them.
   await discardTopicPictures(topicId);
   response.status(204).send();

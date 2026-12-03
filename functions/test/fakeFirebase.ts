@@ -112,6 +112,10 @@ export class FakeQuery {
   select(): FakeQuery {
     return this;
   }
+  /** An aggregation, read alone or in a transaction. */
+  count() {
+    return { get: async () => { const size = (await this.get()).size; return { data: () => ({ count: size }) }; } };
+  }
   /** Every document directly here, also one that only has documents under it, as Firestore lists them. */
   async listDocuments(): Promise<FakeDoc[]> {
     const ids = new Set<string>();
@@ -216,7 +220,7 @@ export class FakeDb {
   async runTransaction<T>(work: (transaction: FakeBatch & { get: (ref: FakeDoc) => Promise<FakeSnapshot> }) => Promise<T>): Promise<T> {
     const run = this.transactions.then(async () => {
       const batch = new FakeBatch() as FakeBatch & { get: (ref: FakeDoc) => Promise<FakeSnapshot> };
-      batch.get = (ref) => ref.get();
+      batch.get = ((ref: { get: () => Promise<unknown> }) => ref.get()) as typeof batch.get;
       const result = await work(batch);
       await batch.commit();
       return result;
