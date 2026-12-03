@@ -57,8 +57,10 @@ import {
   restUntil,
   retryAfterMs,
   sourcesFor,
+  STEAM_COUNTRY,
   steamAppIds,
   steamHits,
+  steamLanguageOf,
   withLoadingCovers,
   tmdbHits,
   tmdbKeyOf,
@@ -976,12 +978,14 @@ async function askInaturalist(input: SearchInput): Promise<SourceAnswer> {
 }
 
 async function askSteam(input: SearchInput): Promise<SourceAnswer> {
-  const params = new URLSearchParams({ term: input.typed, l: "english", cc: "US" });
+  // Names (and the covers Steam has in that language) in the reader's language; the region stays ours.
+  const language = steamLanguageOf(input.language);
+  const params = new URLSearchParams({ term: input.typed, l: language, cc: STEAM_COUNTRY });
   const ids = steamAppIds(await getJson(`https://store.steampowered.com/api/storesearch/?${params}`));
   if (ids.length === 0) return { hits: [], hasMore: false };
   const request = {
     ids: ids.map((appid) => ({ appid })),
-    context: { language: "english", country_code: "US" },
+    context: { language, country_code: STEAM_COUNTRY },
     data_request: { include_assets: true },
   };
   const items = await getJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?${new URLSearchParams({ input_json: JSON.stringify(request) })}`);
