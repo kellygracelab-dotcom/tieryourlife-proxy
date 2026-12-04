@@ -23,7 +23,7 @@ import { getStorage } from "firebase-admin/storage";
 import { SHARED_COPIES, copyToShared, fitsWithCopies } from "./boardPictures";
 import { probeVerdict } from "./catalogueRefresh";
 import { catalogueCopyTools, copyCataloguePictures, coverCopiesWanted, withCatalogueCopies } from "./cataloguePictures";
-import { nextRevision, revisionOf } from "./listRevision";
+import { keptContentRevision, nextRevision, revisionOf } from "./listRevision";
 import { copyMetaFor, realOutsideTools, type OutsideTools } from "./outsidePictures";
 import { writeAlarm } from "./pictureAlarms";
 import {
@@ -264,7 +264,8 @@ export async function rewritePictures(
     const fields = pictureFields(before, after, kind);
     if (Object.keys(fields).length === 0) return false;
     if (kind === "board" && !fitsWithCopies({ ...fresh.data(), ...fields })) return false;
-    transaction.update(ref, kind === "list" ? { ...fields, ...nextRevision() } : fields);
+    // Only pictures' addresses: an Update read before this is not stale for it (Web, 04.12.2026).
+    transaction.update(ref, kind === "list" ? { ...fields, ...nextRevision(), ...keptContentRevision(fresh.data()) } : fields);
     if (kind === "list") job = warmJobBetween(ref.id, revisionOf(fresh.data()) + 1, before, after);
     return true;
   });
