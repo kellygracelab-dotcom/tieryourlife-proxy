@@ -13,6 +13,28 @@ export function revisionOf(data: { revision?: unknown } | null | undefined): num
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
+/**
+ * The revision the list's content was last written at, by its author, the house or staff (Web, 04.12.2026):
+ * `contentRevision` when a write that changed only its pictures' addresses (a late catalogue copy, the
+ * picture refresh, an erased account's photos taken off) moved `revision` past it; otherwise `revision`.
+ * A client's `baseRevision` from that one on is not stale: those writes change nothing its author wrote.
+ */
+export function contentRevisionOf(data: { revision?: unknown; contentRevision?: unknown } | null | undefined): number {
+  const revision = revisionOf(data);
+  const value = data?.contentRevision;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= revision ? value : revision;
+}
+
+/** What a write of pictures' addresses only adds beside `nextRevision`: the content revision stays. */
+export function keptContentRevision(data: { revision?: unknown; contentRevision?: unknown } | null | undefined): { contentRevision: number } {
+  return { contentRevision: contentRevisionOf(data) };
+}
+
+/** What a write of the list's content adds (to an update or a merge): its revision is the content's again. */
+export function contentWritten(): { contentRevision: FieldValue } {
+  return { contentRevision: FieldValue.delete() };
+}
+
 /** The field a write outside a transaction adds to move the revision on. */
 export function nextRevision(): { revision: FieldValue } {
   return { revision: FieldValue.increment(1) };
