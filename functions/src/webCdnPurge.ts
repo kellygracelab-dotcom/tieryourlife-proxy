@@ -1,4 +1,4 @@
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { discardPublished } from "./publishedPictures";
 import { isDemoEmulator } from "./emulator";
@@ -102,10 +102,49 @@ export async function purgeWaitingNotes(
   return true;
 }
 
-async function realNoteWaiting(): Promise<boolean> {
-  const newest = await getFirestore().collection(WEB_CDN_PURGES).orderBy("at", "desc").limit(WAITING_LOOK).select("doneAt").get();
-  return newest.docs.some((doc) => doc.get("doneAt") === undefined || doc.get("doneAt") === null);
+/** How many notes marked `waiting` the hourly look reads, wherever they stand among the newest. */
+export const WAITING_MARKED_READ = 200;
+/** A note still waiting this long is asked again as a new one, at the top of every window that looks for it. */
+export const REASK_AFTER_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Whether any note waits (Codex audit PX20, B19, 03.12.2026). Besides the newest [WAITING_LOOK], every note
+ * still marked `waiting` is read, wherever it stands, so an old one behind many done ones is not lost: one the
+ * site has done (`doneAt`) loses the mark; one still waiting after [REASK_AFTER_MS] is written again as a new
+ * note with the same paths (`reaskedFrom`), which both the site's look at its newest and this one see, and the
+ * old one points at it (`reaskedAs`) without the mark. The site's own field, `doneAt`, is never written here.
+ */
+export async function noteWaiting(nowMs: number = Date.now()): Promise<boolean> {
+  const db = getFirestore();
+  const notes = db.collection(WEB_CDN_PURGES);
+  const [marked, newest] = await Promise.all([
+    notes.where("waiting", "==", true).limit(WAITING_MARKED_READ).get(),
+    notes.orderBy("at", "desc").limit(WAITING_LOOK).select("doneAt").get(),
+  ]);
+  const open = (doc: FirebaseFirestore.DocumentSnapshot) => doc.get("doneAt") === undefined || doc.get("doneAt") === null;
+  let waiting = newest.docs.some(open);
+  const batch = db.batch();
+  let writes = 0;
+  for (const doc of marked.docs) {
+    if (!open(doc)) {
+      batch.update(doc.ref, { waiting: FieldValue.delete() });
+      writes += 1;
+      continue;
+    }
+    waiting = true;
+    const at = (doc.get("at") as Timestamp | undefined)?.toMillis?.() ?? 0;
+    if (nowMs - at <= REASK_AFTER_MS) continue;
+    const { doneAt: _done, waiting: _mark, reaskedAs: _as, ...note } = doc.data() as Record<string, unknown>;
+    const again = notes.doc();
+    batch.set(again, { ...note, at: Timestamp.fromMillis(nowMs), waiting: true, reaskedFrom: doc.id });
+    batch.update(doc.ref, { waiting: FieldValue.delete(), reaskedAs: again.id });
+    writes += 2;
+  }
+  if (writes > 0) await batch.commit();
+  return waiting;
 }
+
+const realNoteWaiting = () => noteWaiting();
 
 /** The full paths of the files in a list's own published folder (its smaller copies among them). */
 export async function publishedFilesOf(listId: string): Promise<string[]> {
@@ -117,7 +156,7 @@ export async function publishedFilesOf(listId: string): Promise<string[]> {
 export function realPurgeNoteTools(): PurgeNoteTools {
   return {
     askPurge: async (purge) => {
-      await getFirestore().collection(WEB_CDN_PURGES).add({ at: FieldValue.serverTimestamp(), ...purge });
+      await getFirestore().collection(WEB_CDN_PURGES).add({ at: FieldValue.serverTimestamp(), ...purge, waiting: true });
     },
     callPurge: () => (isDemoEmulator() ? Promise.resolve() : callWebCdnPurge()),
   };

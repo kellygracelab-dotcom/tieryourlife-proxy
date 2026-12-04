@@ -44,7 +44,7 @@ import {
   rest,
   restingUntil,
 } from "./pictureSearch";
-import { USER_AGENT, type PictureSource } from "./pictureSources";
+import { STEAM_COUNTRY, steamLanguageOfCover, USER_AGENT, type PictureSource } from "./pictureSources";
 import { publishAfterLeftovers } from "./publishAfter";
 import { publishAfterWork } from "./publishAfterJobs";
 import { notePurge, purgeWaitingNotes, realPurgeNoteTools } from "./webCdnPurge";
@@ -338,13 +338,20 @@ async function lookUp(
     const pictures = anilistPictures(ids, body);
     for (const one of batch) found(one, pictures.get(one.id!) ?? null);
   }));
-  await ask("steam", () => inBatches(by("steam"), IDS_PER_ASK, async (batch) => {
-    const ids = batch.map((one) => one.id!);
-    const request = { ids: ids.map((id) => ({ appid: Number(id.slice("steam:".length)) })), context: { language: "english", country_code: "US" }, data_request: { include_assets: true } };
-    const body = await getJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?${new URLSearchParams({ input_json: JSON.stringify(request) })}`);
-    const pictures = steamPictures(ids, body);
-    for (const one of batch) found(one, pictures.get(one.id!) ?? null);
-  }));
+  // Each cover asked in the language it was found in (its file name says), so the same one comes back (PX24).
+  await ask("steam", async () => {
+    const byLanguage = new Map<string, typeof dead>();
+    for (const one of by("steam")) byLanguage.set(steamLanguageOfCover(one.url), [...(byLanguage.get(steamLanguageOfCover(one.url)) ?? []), one]);
+    for (const [language, covers] of byLanguage) {
+      await inBatches(covers, IDS_PER_ASK, async (batch) => {
+        const ids = batch.map((one) => one.id!);
+        const request = { ids: ids.map((id) => ({ appid: Number(id.slice("steam:".length)) })), context: { language, country_code: STEAM_COUNTRY }, data_request: { include_assets: true } };
+        const body = await getJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?${new URLSearchParams({ input_json: JSON.stringify(request) })}`);
+        const pictures = steamPictures(ids, body);
+        for (const one of batch) found(one, pictures.get(one.id!) ?? null);
+      });
+    }
+  });
   await ask("openlibrary", async () => {
     for (const one of by("openlibrary")) {
       const key = one.id!.slice("openlibrary:".length);

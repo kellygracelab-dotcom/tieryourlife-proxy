@@ -4,7 +4,7 @@
  * them and never show who wrote them, and only they carry translations.
  * Pure: `community.ts` does the I/O.
  */
-import type { Identity } from "./auth";
+import { publicNameOf, type Identity } from "./auth";
 import { SEARCH_LANGUAGES, SEARCH_WORDS_ONLY, searchKeysFor } from "./search";
 
 /** Not a Firebase uid (those are 28 characters with no hyphen), so no sign-in can become it. */
@@ -19,14 +19,17 @@ export interface Byline {
   photoUrl: string | null;
   /** Set only for the house: the role of whoever speaks for it, for the audit log. */
   speaker: StaffRole | null;
+  /** The person gave no name and [name] is the service's stand-in (`publicNameOf`). */
+  nameMissing: boolean;
 }
 
 export function bylineOf(identity: Identity): Byline {
-  return { uid: identity.uid, name: identity.name ?? "Anonymous", photoUrl: identity.picture, speaker: null };
+  const shown = publicNameOf(identity);
+  return { uid: identity.uid, name: shown.name, photoUrl: identity.picture, speaker: null, nameMissing: shown.missing };
 }
 
 export function editorialByline(speaker: StaffRole): Byline {
-  return { uid: EDITORIAL_UID, name: "", photoUrl: null, speaker };
+  return { uid: EDITORIAL_UID, name: "", photoUrl: null, speaker, nameMissing: false };
 }
 
 /** The owner and the moderators speak for the house; anybody else is turned away. */

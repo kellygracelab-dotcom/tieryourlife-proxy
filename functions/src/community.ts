@@ -15,7 +15,7 @@ import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
-import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
+import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, publicNameOf, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
@@ -41,6 +41,7 @@ import {
   fillVisible,
   isAnonymous,
   mineFor,
+  nameMissingField,
   ownAuthor,
   shownAuthor,
   viewerFollowsFor,
@@ -510,6 +511,8 @@ interface StoredList {
   searchKeys?: string[];
   authorUid: string;
   authorName: string;
+  /** Since 03.12.2026 (PX21): the author gave no name and authorName is the stand-in. */
+  authorNameMissing?: boolean;
   authorPhotoUrl: string | null;
   title: string;
   titleLower: string;
@@ -577,6 +580,7 @@ interface StoredRanking {
   listId: string;
   uid: string;
   authorName: string;
+  authorNameMissing?: boolean;
   authorPhotoUrl: string | null;
   arrangement: (number | null)[];
   /** The cards of each tier left to right; absent on rankings stored without them. */
@@ -3652,6 +3656,7 @@ async function publish(
     const document = {
       authorUid: byline.uid,
       authorName: byline.name,
+      authorNameMissing: byline.nameMissing,
       authorPhotoUrl,
       title: list.title,
       titleLower: list.titleLower,
@@ -4245,7 +4250,8 @@ async function rank(
     transaction.set(ranking, {
       listId,
       uid: identity.uid,
-      authorName: identity.name ?? "Anonymous",
+      authorName: publicNameOf(identity).name,
+      authorNameMissing: publicNameOf(identity).missing,
       authorPhotoUrl: face,
       arrangement: arrangementFromRows(rows, data.items.length),
       rows: rowsToDocument(rows),
@@ -4397,7 +4403,8 @@ async function putMyRanking(response: Response, identity: Identity, listId: stri
       const stored = {
         listId,
         uid: identity.uid,
-        authorName: identity.name ?? "Anonymous",
+        authorName: publicNameOf(identity).name,
+        authorNameMissing: publicNameOf(identity).missing,
         authorPhotoUrl: face,
         arrangement: read.arrangement,
         ...(read.rows === null ? {} : { rows: rowsToDocument(read.rows) }),
@@ -4539,6 +4546,7 @@ function toRanking(data: StoredRanking, viewer: { mine: boolean; likedByMe: bool
   return {
     uid: data.uid,
     authorName: data.authorName,
+    ...nameMissingField(data.authorNameMissing === true),
     authorPhotoUrl: data.authorPhotoUrl ?? null,
     arrangement: data.arrangement ?? [],
     rows: rowsFromDocument(data.rows),
@@ -4883,12 +4891,13 @@ export async function refreshAuthor(response: Response, identity: Identity): Pro
   const batch = db.batch();
   for (const doc of mine.docs) {
     batch.update(doc.ref, {
-      authorName: identity.name ?? "Anonymous",
+      authorName: publicNameOf(identity).name,
+      authorNameMissing: publicNameOf(identity).missing,
       authorPhotoUrl: face,
     });
   }
   for (const doc of waiting.docs) {
-    batch.update(doc.ref, { "list.authorName": identity.name ?? "Anonymous", "list.authorPhotoUrl": face });
+    batch.update(doc.ref, { "list.authorName": publicNameOf(identity).name, "list.authorNameMissing": publicNameOf(identity).missing, "list.authorPhotoUrl": face });
   }
   await batch.commit();
   response.status(200).json({ updated: mine.size });

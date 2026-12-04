@@ -83,6 +83,11 @@ export class FakeDoc {
   async delete(_precondition?: unknown): Promise<void> {
     this.db.write("delete", this.path, undefined);
   }
+  /** Firestore's `create`: refused with ALREADY_EXISTS (code 6) when the document is there. */
+  async create(data: Data): Promise<void> {
+    if (this.db.docs.has(this.path)) throw Object.assign(new Error(`6 ALREADY_EXISTS: ${this.path}`), { code: 6 });
+    this.db.write("create", this.path, Object.entries(data).reduce<Data>((at, [key, value]) => withField(at, key, value), {}));
+  }
 }
 
 type Filter = { field: string; op: string; value: unknown };

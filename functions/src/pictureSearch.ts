@@ -13,6 +13,7 @@
  * picture from the web into the person's own folder, for a browser that
  * cannot read another site's bytes.
  */
+import { spendReserve } from "./spendReserve";
 import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -57,8 +58,10 @@ import {
   restUntil,
   retryAfterMs,
   sourcesFor,
+  STEAM_COUNTRY,
   steamAppIds,
   steamHits,
+  steamLanguageOf,
   withLoadingCovers,
   tmdbHits,
   tmdbKeyOf,
@@ -976,12 +979,14 @@ async function askInaturalist(input: SearchInput): Promise<SourceAnswer> {
 }
 
 async function askSteam(input: SearchInput): Promise<SourceAnswer> {
-  const params = new URLSearchParams({ term: input.typed, l: "english", cc: "US" });
+  // Names (and the covers Steam has in that language) in the reader's language; the region stays ours.
+  const language = steamLanguageOf(input.language);
+  const params = new URLSearchParams({ term: input.typed, l: language, cc: STEAM_COUNTRY });
   const ids = steamAppIds(await getJson(`https://store.steampowered.com/api/storesearch/?${params}`));
   if (ids.length === 0) return { hits: [], hasMore: false };
   const request = {
     ids: ids.map((appid) => ({ appid })),
-    context: { language: "english", country_code: "US" },
+    context: { language, country_code: STEAM_COUNTRY },
     data_request: { include_assets: true },
   };
   const items = await getJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?${new URLSearchParams({ input_json: JSON.stringify(request) })}`);
@@ -1222,10 +1227,11 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
   const now = Date.now();
   const today = dayKey(now);
   const month = today.slice(0, 7);
-  const [switchDoc, mine, monthDoc] = await Promise.all([
+  const [switchDoc, mine, monthDoc, reserve] = await Promise.all([
     db.doc(WEB_SWITCH).get(),
     db.doc(`${WEB_USAGE}/${today}/users/${input.uid}`).get(),
     db.doc(`${WEB_USAGE}/${month}`).get(),
+    spendReserve(now),
   ]);
   const decision = decideWeb({
     scope: input.scope,
@@ -1237,6 +1243,7 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
     nowMs: now,
     usedToday: mine.get("count") ?? 0,
     usedThisMonth: monthDoc.get("count") ?? 0,
+    monthlyCeiling: reserve.webSearchPerMonth,
   });
   if (decision === "skip") return {};
   // Off because nobody set it up is nothing a person can do anything about, and nothing to tell them.
