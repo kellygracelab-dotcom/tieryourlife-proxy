@@ -210,10 +210,22 @@ export async function sweepExpiredBans(nowMs: number): Promise<number> {
   for (;;) {
     const page = await db.collection(BANNED_IDENTITIES).where("until", "<=", nowMs).limit(SWEEP_PAGE).get();
     if (page.empty) return removed;
-    const batch = db.batch();
-    page.docs.forEach((doc) => batch.delete(doc.ref));
-    await batch.commit();
-    removed += page.size;
+    // Each read again as it goes: a ban extended (or made for ever) since the page was read stays
+    // (Codex audit PX19, B18, 03.12.2026).
+    const outcomes = await Promise.allSettled(page.docs.map((doc) => db.runTransaction(async (transaction) => {
+      const fresh = await transaction.get(doc.ref);
+      const until = fresh.exists ? fresh.get("until") : undefined;
+      if (typeof until !== "number" || until > nowMs) return false;
+      transaction.delete(doc.ref);
+      return true;
+    })));
+    removed += outcomes.filter((outcome) => outcome.status === "fulfilled" && outcome.value).length;
+    const failed = outcomes.filter((outcome) => outcome.status === "rejected");
+    if (failed.length > 0) {
+      // Left for the next night rather than read again now.
+      console.warn("Expired bans not swept", failed.length, (failed[0] as PromiseRejectedResult).reason);
+      return removed;
+    }
     if (page.size < SWEEP_PAGE) return removed;
   }
 }
