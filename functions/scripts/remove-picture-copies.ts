@@ -16,6 +16,7 @@
  *
  * Runs on application default credentials.
  */
+import { collageVersionForWrite } from "../src/collageArt";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applicationDefault, initializeApp } from "firebase-admin/app";
@@ -89,7 +90,8 @@ async function main(): Promise<number> {
     originals.forEach((_original, path) => undone.add(path));
     shown += originals.size;
     saved[doc.ref.path] = pictureFields(after, before, kind);
-    updates.push({ ref: doc.ref, fields, readAt: doc.updateTime, revise: kind === "list" });
+    const update = kind === "list" ? { ...fields, collageVersion: collageVersionForWrite(doc.data()) } : fields;
+    updates.push({ ref: doc.ref, fields: update, readAt: doc.updateTime, revise: kind === "list" });
     samples.add(`${doc.ref.path} ${String(doc.get("title") ?? doc.get("snapshot.title") ?? "").slice(0, 40)}: ${originals.size} copies back to the catalogue's address`);
   }
   const ofSources = files.filter((file) => sources.has(metas.get(file.name)?.source ?? "") || undone.has(file.name));

@@ -19,6 +19,8 @@
  * never move for its pictures.
  */
 import { getFirestore, type DocumentReference, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { collageVersionForWrite, isByteDigest } from "./collageArt";
+import { saveRefreshedCopy, selectedByteFields, syncRefreshedCollages } from "./collageRefresh";
 import { getStorage } from "firebase-admin/storage";
 import { SHARED_COPIES, copyToShared, fitsWithCopies } from "./boardPictures";
 import { probeVerdict } from "./catalogueRefresh";
@@ -265,7 +267,10 @@ export async function rewritePictures(
     if (Object.keys(fields).length === 0) return false;
     if (kind === "board" && !fitsWithCopies({ ...fresh.data(), ...fields })) return false;
     // Only pictures' addresses: an Update read before this is not stale for it (Web, 04.12.2026).
-    transaction.update(ref, kind === "list" ? { ...fields, ...nextRevision(), ...keptContentRevision(fresh.data()) } : fields);
+    transaction.update(ref, kind === "list" ? {
+      ...fields, collageVersion: collageVersionForWrite(fresh.data()), ...await selectedByteFields(fresh.data(), after),
+      ...nextRevision(), ...keptContentRevision(fresh.data()),
+    } : fields);
     if (kind === "list") job = warmJobBetween(ref.id, revisionOf(fresh.data()) + 1, before, after);
     return true;
   });
@@ -389,9 +394,17 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
   const bucket = getStorage().bucket();
   const switches = await copySwitches();
   const tools = catalogueCopyTools(realOutsideTools("catalogue-upkeep"));
-  const summary = { copied: 0, docsCopied: 0, boardsCopied: 0, refreshed: 0, refreshFailed: 0, foundAgain: 0, docsFoundAgain: 0, keptPastLimit: 0, dropped: 0, sharedRemoved: 0, retiredRemoved: 0, retiredKept: 0 };
+  const summary = { copied: 0, docsCopied: 0, boardsCopied: 0, refreshed: 0, refreshedCollages: 0, refreshFailed: 0, foundAgain: 0, docsFoundAgain: 0, keptPastLimit: 0, dropped: 0, sharedRemoved: 0, retiredRemoved: 0, retiredKept: 0 };
 
   const docs = await picturedDocs();
+  const [files] = await bucket.getFiles({ prefix: "published/" });
+  const versions = new Map<string, string>();
+  for (const file of files) {
+    const tag = file.metadata.metadata?.collageBytes;
+    if (isByteDigest(tag)) versions.set(file.name, tag);
+  }
+  // Repair an interrupted run before other catalogue work can consume today's time window.
+  summary.refreshedCollages = await syncRefreshedCollages(docs, versions, untilMs);
   for (const doc of docs) {
     if (Date.now() > untilMs || summary.copied >= MAX_COPIES_PER_RUN) break;
     const board = pictureDocOf(doc.ref) === "board";
@@ -410,8 +423,8 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
   }
 
   // Copies whose catalogue limits how long they are kept: fetched again, and past the limit found again or kept.
-  const [files] = await bucket.getFiles({ prefix: "published/" });
   const late: { path: string; meta: CopyMeta; error: string }[] = [];
+  const changedVersions = new Map<string, string>();
   for (const file of files) {
     if (Date.now() > untilMs || summary.refreshed + summary.refreshFailed >= MAX_REFRESHES_PER_RUN) break;
     const meta = readCopyMeta(file.metadata.metadata as Record<string, unknown> | undefined, file.metadata.timeCreated as string | undefined);
@@ -420,13 +433,17 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     const from = copySourceOf(meta.originalUrl!);
     const fetched = from === null ? { error: "NOT_ALLOWED" } : await tools.fetch(meta.originalUrl!, AbortSignal.timeout(20_000)).catch(() => ({ error: "UNREACHABLE" }));
     if (!("error" in fetched)) {
-      await file.save(fetched.bytes, { contentType: fetched.type, resumable: false, metadata: { metadata: copyMetaFor(meta.originalUrl!, Date.now()) } });
+      const result = await saveRefreshedCopy(file, fetched.bytes, fetched.type, copyMetaFor(meta.originalUrl!, Date.now()));
+      if (!result) continue;
+      if (result.tag && result.tag !== versions.get(file.name)) changedVersions.set(file.name, result.tag);
       summary.refreshed++;
       continue;
     }
     summary.refreshFailed++;
     if (due === "refresh-or-rescue") late.push({ path: file.name, meta, error: fetched.error });
   }
+
+  summary.refreshedCollages += await syncRefreshedCollages(docs, changedVersions, untilMs);
 
   // Past the limit: a dead address's picture found again by its id, else the copy kept and an alarm raised.
   const showing = late.length > 0 ? docsShowing(docs) : new Map<string, QueryDocumentSnapshot[]>();

@@ -383,13 +383,16 @@ export function settle(draft: PublishDraft, addresses: Map<string, string>): Pub
     // What the author chose, or failing that the first cards' art.
     previewImages: draft.coverImageUrls.length > 0
       ? draft.coverImageUrls
-      : items
-        .map((item) => item.imageUrl)
-        .filter((url): url is string => url !== null)
-        .slice(0, MAX_PREVIEW_IMAGES),
+      : automaticPreviews(items),
     coverFocus: draft.coverFocus,
     tierColors: draft.tierColors,
   };
+}
+
+/** First distinct pictures in ranked tier order, then the pool. Array order breaks ties within each tier. */
+export function automaticPreviews(items: readonly PublishedItem[]): string[] {
+  const ordered = [...items].sort((a, b) => (a.tierIndex ?? Number.MAX_SAFE_INTEGER) - (b.tierIndex ?? Number.MAX_SAFE_INTEGER));
+  return [...new Set(ordered.map((item) => item.imageUrl).filter((url): url is string => url !== null))].slice(0, MAX_PREVIEW_IMAGES);
 }
 
 /**

@@ -29,6 +29,7 @@
  *
  * Runs on application default credentials.
  */
+import { collageVersionForWrite } from "../src/collageArt";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applicationDefault, initializeApp } from "firebase-admin/app";
@@ -238,7 +239,7 @@ async function main(): Promise<number> {
     samples.add(`${doc.id} (${house}) ${String(data.title ?? "").slice(0, 40)}: ${list.items.length} cards, ${attributions.filter(Boolean).length} attributed, ${wanted.length} to copy${dryRun ? "" : `, ${copied.copies.size} copied`}; ${Object.keys(fields).join(", ") || "nothing to change"}`);
     if (Object.keys(fields).length === 0) continue;
     saved[doc.ref.path] = old;
-    updates.push({ ref: doc.ref, fields, readAt: doc.updateTime, revise: true });
+    updates.push({ ref: doc.ref, fields: { ...fields, collageVersion: collageVersionForWrite(data) }, readAt: doc.updateTime, revise: true });
     const job = warmJobBetween(doc.id, `backfill-${Date.now()}`, list, after);
     if (job.cards.length > 0 || job.previews.length > 0) warmJobs.push(job);
   }

@@ -1,3 +1,6 @@
+import { collageArtOf, collageVersionForWrite } from "./collageArt";
+import { selectedByteFields } from "./collageRefresh";
+export { collageArtOf, previewFocusOf, webPicture } from "./collageArt";
 import { defineString } from "firebase-functions/params";
 import { askCommonsFully, attributionsByPicture, attributionsOf, catalogueCopyTools, commonsFilesOf, commonsKnownBefore, copiesWanted, copyCataloguePictures, coverCopiesWanted, firstWithoutPage, keepCopiesForLater, withCatalogueCopies, type CardPicture } from "./cataloguePictures";
 import { copySwitches } from "./pictureCopies";
@@ -108,6 +111,7 @@ import {
   REPORT_PAGE_SIZE,
   MAX_TITLE_LENGTH,
   MAX_LISTS_PER_AUTHOR,
+  automaticPreviews,
   decidePublish,
   keptPictureFocus,
   picturesWanted,
@@ -620,56 +624,21 @@ function refuse(response: Response, decision: Exclude<PublishDecision, { ok: tru
   }
 }
 
-/** Where the website draws a list's collage as one picture (Web's `/img/collage`, 23.11.2026). */
-const COLLAGE_BASE = "https://tieryourlife.com/img/collage/";
-
-/**
- * The address of a list's cover collage as one picture, when its card shows a collage: no cover of its
- * own and two pictures or more. `v` is the list's `updatedAt`, which every publication and Update move,
- * so a browser keeps a version for good and a new one is a new address (cover-collage BRIEF, Decision).
- */
-export function collageUrlOf(id: string, cover: string | null, previews: readonly string[], updatedAtMs: number): string | null {
-  return cover === null && previews.length >= 2 ? `${COLLAGE_BASE}${encodeURIComponent(id)}.webp?v=${updatedAtMs}` : null;
+/** Replace the bounded map of visible file tags as a whole while retaining the normal nested merge on other fields. */
+function mergePublished(transaction: FirebaseFirestore.Transaction, ref: FirebaseFirestore.DocumentReference, write: Record<string, unknown>): void {
+  const { collageBytes, ...fields } = write;
+  transaction.set(ref, fields, { merge: true });
+  if (collageBytes !== undefined) transaction.update(ref, { collageBytes });
 }
 
-/** Old lists keep the word "null" as their cover; only a web address goes out as a picture. */
-export function webPicture(value: unknown): string | null {
-  return typeof value === "string" && value.startsWith("https://") ? value : null;
-}
-
-/**
- * Each collage picture's focus, beside [previews] one for one: the
- * `pictureFocus` of the first card showing that picture, or null for none
- * (second round of cover focus, 15.11.2026). Left out when no picture has
- * one, so a feed card reads as it did.
- */
-export function previewFocusOf(previews: readonly string[], items: readonly unknown[] | undefined): { previewFocus?: (CoverFocus | null)[] } {
-  const focusOf = new Map<string, CoverFocus>();
-  for (const raw of items ?? []) {
-    const card = raw as { imageUrl?: unknown; pictureFocus?: CoverFocus } | null;
-    if (card && typeof card.imageUrl === "string" && card.pictureFocus && !focusOf.has(card.imageUrl)) focusOf.set(card.imageUrl, card.pictureFocus);
-  }
-  const previewFocus = previews.map((url) => focusOf.get(url) ?? null);
-  return previewFocus.some((one) => one !== null) ? { previewFocus } : {};
-}
-
-/**
- * A list as one reader is told it: an anonymous one by nobody, and so is a
- * copy's credit to one; `mine` when the reader is the one who published it,
- * and whether they follow its author when `followed` says whom they follow.
- */
-/** `collageUrl` when the card shows a collage; nothing otherwise, so other cards read as they did. */
-function collageOf(id: string, data: StoredList): { collageUrl?: string } {
-  const url = collageUrlOf(id, webPicture(data.coverImageUrl), (data.previewImages ?? []).filter((one) => webPicture(one) !== null), data.updatedAt?.toMillis() ?? 0);
-  return url === null ? {} : { collageUrl: url };
-}
-
+/** A list as one reader is told it, with that reader's ownership and follow state. */
 export function toSummary(
   id: string,
   data: StoredList,
   reader: ListReader | null = null,
   followed: ReadonlySet<string> | null = null,
 ) {
+  const { collageUrl, ...art } = collageArtOf(id, data);
   return {
     id,
     title: data.title,
@@ -682,12 +651,10 @@ export function toSummary(
       : tierCountsOf((data.tiers ?? []).length, (data.items ?? []) as { tierIndex?: unknown }[]),
     category: data.category ?? "other",
     itemCount: data.itemCount,
-    coverImageUrl: webPicture(data.coverImageUrl),
-    ...(data.coverFocus && webPicture(data.coverImageUrl) !== null ? { coverFocus: data.coverFocus } : {}),
+    ...art,
+    ...(data.coverFocus && art.coverImageUrl !== null ? { coverFocus: data.coverFocus } : {}),
     ...(data.listSource ? { listSource: data.listSource } : {}),
-    previewImages: (data.previewImages ?? []).filter((url) => webPicture(url) !== null),
-    ...previewFocusOf((data.previewImages ?? []).filter((url) => webPicture(url) !== null), data.items),
-    ...collageOf(id, data),
+    ...(collageUrl === undefined ? {} : { collageUrl }),
     tierColors: data.tierColors ?? [],
     topicId: data.topicId ?? null,
     topicName: data.topicName ?? null,
@@ -3635,6 +3602,7 @@ async function publish(
     const adopted = await adoptForeignCopies(target, settle(decision.draft, addresses), { ...copies, previous: previousPictures });
     const adoption = { adoptionMs: Date.now() - adoptionStart, adoptedCopies: saved.length - beforeAdoption };
     const list = withCatalogueCopies(withCopies(adopted.list, outside.copies), catalogue.copies);
+    if (decision.draft.coverImageUrls.length === 0) list.previewImages = automaticPreviews(list.items);
     // A copy of a copy holds the original's pictures too, and goes with them.
     const ownNames = publishedNamesIn(target, [
       ...list.items.map((item) => item.imageUrl),
@@ -3784,6 +3752,8 @@ async function publish(
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
       const fields = {
         ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
+        collageVersion: collageVersionForWrite(current),
+        ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
         sentKey,
         // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
@@ -3879,7 +3849,7 @@ async function publish(
         // Named fields are written whole, so a translation dropped here does not survive in a merge.
         transaction.set(collection.doc(existingId), write, { mergeFields: Object.keys(write) });
       } else if (existingId) {
-        transaction.set(collection.doc(existingId), write, { merge: true });
+        mergePublished(transaction, collection.doc(existingId), write);
       } else {
         // Only on a new list: republishing merges, and a count written here would
         // reset it. Taking is about the list, not the snapshot.
@@ -6590,6 +6560,8 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
       askedSection === null ? Promise.resolve(undefined) : transaction.get(db.collection(SECTIONS).doc(askedSection)).then((doc) => (doc.exists ? doc.data() : null)),
     ]);
     const write = approvalWrite(current as unknown as Record<string, unknown>, pending, placeGoneSince(topicNow, sectionNow));
+    delete write.collageBytes;
+    Object.assign(write, { collageVersion: collageVersionForWrite(current) }, await selectedByteFields(current, write));
     // The topics' counts follow the list now; a topic removed meanwhile has no count to move.
     const topicBefore = current.topicId ?? null;
     const topicAfter = typeof write.topicId === "string" ? write.topicId : null;
@@ -6598,7 +6570,7 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
     topics.forEach((topic, at) => {
       if (topic.exists) transaction.update(topic.ref, { listCount: FieldValue.increment(moves[at]![1]) });
     });
-    transaction.set(listRef, write, { merge: true });
+    mergePublished(transaction, listRef, write);
     transaction.delete(pendingRef);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_approve", `${PUBLISHED}/${listId}`, { revision: revisionOf(current) }, { revision: write.revision as number }));
     return { kind: "done", current, pending, revision: write.revision as number };

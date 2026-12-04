@@ -1,3 +1,4 @@
+import { collageVersionForWrite } from "./collageArt";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
@@ -237,7 +238,7 @@ async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
         }, folderId, listId);
         if (without === null) return;
         transaction.update(copy.ref, holder.items === "items"
-          ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, ...nextRevision(), ...keptContentRevision(fresh.data()) }
+          ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, collageVersion: collageVersionForWrite(fresh.data()), ...nextRevision(), ...keptContentRevision(fresh.data()) }
           : { addedCards: without.items });
       });
       deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom, "erased")));

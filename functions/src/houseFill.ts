@@ -7,6 +7,7 @@
 import { cleanAttribution, pictureKey } from "./pictureAttribution";
 import { pictureScopeOf, type PictureHit, type PictureKind, type PictureScope } from "./pictureSources";
 import {
+  automaticPreviews,
   MAX_CREDIT_LENGTH,
   MAX_ITEMS_PER_LIST,
   MAX_PREVIEW_IMAGES,
@@ -106,10 +107,6 @@ export type Extension =
     }
   | { ok: false; detail: string };
 
-function cardArt(items: readonly PublishedItem[]): string[] {
-  return items.map((item) => item.imageUrl).filter((url): url is string => url !== null).slice(0, MAX_PREVIEW_IMAGES);
-}
-
 /**
  * The old cards as they are and in their order, then each new one the list
  * does not already show. The collage follows the cards' art, as publish
@@ -131,8 +128,12 @@ export function extendList(list: HouseList, cards: readonly PublishedItem[]): Ex
   }
   if (items.length > MAX_ITEMS_PER_LIST) return { ok: false, detail: "Too many items" };
   const previous = list.previewImages ?? [];
-  const derived = JSON.stringify(previous) === JSON.stringify(cardArt(list.items));
-  const previewImages = derived ? cardArt(items) : previous;
+  const previousArt = JSON.stringify(previous);
+  const legacyArt = (cards: readonly PublishedItem[]) =>
+    cards.map((item) => item.imageUrl).filter((url): url is string => url !== null).slice(0, MAX_PREVIEW_IMAGES);
+  let previewImages = previous;
+  if (previousArt === JSON.stringify(automaticPreviews(list.items))) previewImages = automaticPreviews(items);
+  else if (previousArt === JSON.stringify(legacyArt(list.items))) previewImages = legacyArt(items);
   const fields = { items, itemCount: items.length, previewImages, tierCounts: tierCountsOf(list.tiers.length, items) };
   if (Buffer.byteLength(JSON.stringify({ ...list, ...fields }), "utf8") > MAX_SNAPSHOT_BYTES) return { ok: false, detail: "The list is too heavy to store" };
   return { ok: true, fields, added, duplicates };

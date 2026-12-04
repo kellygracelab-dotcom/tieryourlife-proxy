@@ -9,6 +9,7 @@
  * and rests as it does for searches. Private boards are not touched yet.
  */
 import { createHash } from "node:crypto";
+import { collageVersionForWrite } from "./collageArt";
 import { getFirestore, type DocumentReference } from "firebase-admin/firestore";
 import { nextRevision } from "./listRevision";
 import { copyQueuedPictures, keepPictureCopies, type CopyRescue } from "./pictureCopyUpkeep";
@@ -228,7 +229,7 @@ export async function refreshCataloguePictures(nowMs: number): Promise<Record<st
         const fields = movedFields(prefix ? fresh.get("snapshot") : fresh.data(), moves, prefix);
         if (Object.keys(fields).length === 0) return false;
         // A list's revision moves, so an editor's copy from before cannot put the old addresses back.
-        transaction.update(ref, prefix ? fields : { ...fields, ...nextRevision() });
+        transaction.update(ref, prefix ? fields : { ...fields, collageVersion: collageVersionForWrite(fresh.data()), ...nextRevision() });
         return true;
       }).catch((error) => {
         console.error(`Picture refresh: ${ref.path} not moved: ${(error as Error).message}`);
