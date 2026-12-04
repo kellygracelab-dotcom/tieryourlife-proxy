@@ -372,7 +372,7 @@ async function copiesFor(uid: string, source: Record<string, unknown>, ref: Fire
   }
 }
 
-async function write(
+export async function write(
   response: Response,
   identity: Identity,
   id: string,
@@ -381,12 +381,6 @@ async function write(
   const source = (body ?? {}) as Record<string, unknown>;
   const ref = boardsOf(identity.uid).doc(id);
 
-  // Counted outside the transaction: it is a limit on hoarding, not an
-  // invariant, and reading two hundred documents inside every write to
-  // enforce it exactly would cost more than the hoarding it prevents.
-  const kept = identity.isAnonymous
-    ? 0
-    : (await boardsOf(identity.uid).where("deleted", "==", false).count().get()).data().count;
   const copies = identity.isAnonymous ? new Map<string, string>() : await copiesFor(identity.uid, source, ref);
   const now = Date.now();
   type Answer = { rejection: StoreRejection } | { status: number; body: object };
@@ -395,6 +389,12 @@ async function write(
     if (erased.exists) return { status: 401, body: { error: "This account was deleted", code: "ACCOUNT_ERASED" } };
     const existing = await transaction.get(ref);
     const stored = existing.exists ? existing.data() as BoardDocument : null;
+    // The limit is on live boards, and only a write that makes one live counts against it: a new board or one
+    // back from its deletion marker. Counted in the transaction (a count reads one document per thousand), so two
+    // boards coming back at once cannot both take the last place; an edit of a live board reads nothing for it
+    // and is never refused, even over the limit (Codex audit PX16, B13, 03.12.2026).
+    const live = stored !== null && stored.deleted !== true;
+    const kept = identity.isAnonymous || live ? 0 : (await transaction.get(boardsOf(identity.uid).where("deleted", "==", false).count())).data().count;
     const previous = stored ? await storedGame(transaction, ref, stored) : undefined;
     const decision = decideStore({ body, nowMs: now, storedCoverPictureId: stored?.coverPictureId ?? null,
       storedCoverFocus: stored?.coverFocus ?? null,
@@ -402,7 +402,7 @@ async function write(
       storedOrigin: { ...(stored?.origin ? { origin: stored.origin } : {}), ...(stored?.takenFrom ? { takenFrom: stored.takenFrom } : {}), ...(stored?.rankingChoice ? { rankingChoice: stored.rankingChoice } : {}) },
       storedSourceIndexes: new Map((stored?.items ?? []).filter((item) => item.sourceIndex !== undefined).map((item) => [item.uid, item.sourceIndex!])),
       storedFavourite: favouriteOf(stored),
-      isAnonymous: identity.isAnonymous, boardsAlreadyKept: existing.exists ? kept - 1 : kept });
+      isAnonymous: identity.isAnonymous, boardsAlreadyKept: kept });
     if (!decision.ok) return { rejection: decision };
     // Catalogue pictures shown from our shared copies, when the board still fits; revision and fingerprint stay the device's.
     // A legacy writer's state is fingerprinted as sent: whether this write's copies come out as the last one's (the
