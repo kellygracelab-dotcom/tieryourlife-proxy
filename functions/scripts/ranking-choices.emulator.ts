@@ -309,7 +309,7 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     assert.equal(answer.status, 200, JSON.stringify(answer));
     assert.deepEqual(ids(answer), [author.uid, three.uid, two.uid, one.uid]);
     const [first, , , mine] = answer.body.rankings as Record<string, unknown>[];
-    assert.deepEqual(first, { uid: author.uid, authorName: first.authorName, authorPhotoUrl: first.authorPhotoUrl, arrangement: [1, null, 1], rows: [[], [0, 2]], tierLabels: ["S", "A"], updatedAtMs: version, mine: false, isAuthor: true, likedByMe: false });
+    assert.deepEqual(first, { uid: author.uid, authorName: first.authorName, authorNameMissing: true, authorPhotoUrl: first.authorPhotoUrl, arrangement: [1, null, 1], rows: [[], [0, 2]], tierLabels: ["S", "A"], updatedAtMs: version, mine: false, isAuthor: true, likedByMe: false });
     assert.deepEqual([mine.mine, mine.isAuthor, mine.likedByMe], [true, false, false]);
     assert.equal(((await sheet(author.token)).body.rankings as { mine: boolean }[])[0].mine, true);
     assert.deepEqual(ids(await sheet(one.token, "")), [three.uid, two.uid, one.uid]);
