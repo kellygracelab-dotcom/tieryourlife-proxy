@@ -333,7 +333,7 @@ Erasing an account takes its likes off the counts, and its rankings with their l
 
 ### Topics
 
-**`GET /lists/topics?q=&section=&limit=&cursor=`**: approved topics. With `q`: those whose names in any language hold every word, most followed first, one page, `nextCursor: null`. Without: biggest first (`listCount`), within `section` if given. `limit` 1–50, default 20. **Cursor:** `"<listCount>:<id>"`, passed back as `cursor`. `200 {topics: Topic[], nextCursor}`.
+**`GET /lists/topics?q=&section=&limit=&cursor=`**: approved topics. With `q`: those whose names in any language hold every word, most followed first, one page, `nextCursor: null`. Since 03.12.2026 (Codex audit PX18) Firestore hands out the approved topics with the longest word most followed first, so the best match is found wherever it stood; a search reads at most 400 of them, more only while the other words leave the page short. Without: biggest first (`listCount`), within `section` if given. `limit` 1–50, default 20. **Cursor:** `"<listCount>:<id>"`, passed back as `cursor`. `200 {topics: Topic[], nextCursor}`.
 
 **`GET /lists/topics/mine`**: what the caller proposed, waiting ones first: `200 {topics: Topic[]}`.
 
