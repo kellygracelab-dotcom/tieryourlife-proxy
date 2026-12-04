@@ -24,6 +24,26 @@ const TAKES = "takes";
 const SECTION_FOLLOWS = "sectionFollows";
 const TOPIC_FOLLOWS = "topicFollows";
 const TOPICS = "topics";
+
+/**
+ * The list deleted and taken off its topic's count in one transaction, as withdrawing it does: the topic
+ * of somebody else that stays counts only the lists it has, never below none, and an erasure repeated
+ * finds the list gone and counts nothing again (Codex audit PX17, B14 = P4, 03.12.2026).
+ */
+export async function deleteListOffItsTopic(ref: FirebaseFirestore.DocumentReference): Promise<void> {
+  const db = getFirestore();
+  await db.runTransaction(async (transaction) => {
+    const list = await transaction.get(ref);
+    if (!list.exists) return;
+    const topicId = list.get("topicId");
+    const topic = typeof topicId === "string" && topicId !== "" ? await transaction.get(db.collection(TOPICS).doc(topicId)) : null;
+    if (topic?.exists) {
+      const count = Number(topic.get("listCount") ?? 0);
+      transaction.update(topic.ref, { listCount: Number.isFinite(count) && count > 1 ? count - 1 : 0 });
+    }
+    transaction.delete(ref);
+  });
+}
 const RANKINGS = "rankings";
 const PUBLISH_HOLDS = "publishHolds";
 const SECTIONS = "sections";
@@ -116,7 +136,7 @@ export async function eraseAccount(uid: string): Promise<void> {
       await removeWhere(REPORTS, "listId", "==", doc.id);
       // An Update of it waiting for staff (src/updateReview.ts).
       await db.collection(PENDING_UPDATES).doc(doc.id).delete();
-      await doc.ref.delete();
+      await deleteListOffItsTopic(doc.ref);
     }
   } finally {
     if (listIds.length > 0) await notePurge({ listId: listIds[0], listIds, reason: "erased", paths: gone }, realPurgeNoteTools(), { now: false });
