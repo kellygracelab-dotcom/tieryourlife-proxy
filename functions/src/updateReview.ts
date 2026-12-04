@@ -15,7 +15,7 @@
 
 import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { awaitsApproval } from "./feedApproval";
-import { revisionOf } from "./listRevision";
+import { contentRevisionOf, contentWritten, revisionOf } from "./listRevision";
 import type { SafeSearchVerdict } from "./safety";
 import { decideWordingConcern, type WordingVerdict } from "./wording";
 
@@ -164,6 +164,8 @@ export function asAuthorSees<T extends object>(approved: T, pending: PendingUpda
   if (pending === null) return approved;
   const now = approved as Record<string, unknown>;
   const seen: Record<string, unknown> = { ...now, ...pending.list, revision: pending.revision, sentKey: pending.sentKey };
+  // The waiting version is its author's content: its revision is the content's.
+  delete seen.contentRevision;
   for (const field of pending.cleared) delete seen[field];
   for (const field of STAFF_FIELDS) {
     if (field in now && now[field] !== undefined) seen[field] = now[field];
@@ -182,9 +184,10 @@ export function nextRevisionAfter(approved: { revision?: unknown } | null | unde
  * ([seen], the waiting version over the list) has moved on. A refused version's revision is not stale:
  * its author's devices hold it, and the list went back under them, not past them.
  */
-export function staleForAuthor(base: number | null, seen: { revision?: unknown } | null | undefined, refused: RefusedMark | null): boolean {
+export function staleForAuthor(base: number | null, seen: { revision?: unknown; contentRevision?: unknown } | null | undefined, refused: RefusedMark | null): boolean {
   if (base === null) return false;
-  if (base === revisionOf(seen)) return false;
+  // Read at the content's revision or after: what moved the revision since changed only pictures' addresses.
+  if (base <= revisionOf(seen) && base >= contentRevisionOf(seen)) return false;
   return !(refused !== null && base === refused.revision);
 }
 
@@ -203,6 +206,7 @@ export function approvalWrite(current: Record<string, unknown>, pending: Pending
     sentKey: pending.sentKey,
     pendingUpdate: FieldValue.delete(),
     updateRefused: FieldValue.delete(),
+    ...contentWritten(),
   };
   for (const field of pending.cleared) write[field] = FieldValue.delete();
   for (const field of STAFF_FIELDS) delete write[field];

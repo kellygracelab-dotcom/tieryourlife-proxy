@@ -7,11 +7,12 @@
 import assert from "node:assert/strict";
 import { crc32, deflateSync } from "node:zlib";
 import { before, describe, it } from "node:test";
-import { initializeApp } from "firebase-admin/app";
+import { getApps, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
-import { E2E_ERASED_DURING_WRITE, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
 import { decideStore, MAX_BOARD_BYTES, MAX_PLAY_HISTORY } from "../src/sync";
+import { rewritePictures } from "../src/pictureCopyUpkeep";
 import { FUNCTIONS, PROJECT, assertEmulatorsOnly, call, identity, passwordAccount, ownerToken, seed } from "./seed-e2e";
 
 const TIER = { label: "S", colorLight: "#FF7F7F", colorDark: "#7F3F3F" };
@@ -412,6 +413,18 @@ describe("the proxy under the demo emulators", () => {
     assert.equal((await db.collection("rankings").doc(`${source.body.id}_${uidOf(reader)}`).get()).exists, false);
     assert.equal(((await db.collection("publishedLists").doc(String(source.body.id)).get()).data() ?? {}).rankingCount, 0);
     assert.deepEqual((await bucket.getFiles({ prefix: `published/ranking-${source.body.id}_${uidOf(reader)}/` }))[0].map((file) => file.name), []);
+
+    // An unchanged copy published as a ranking (QA Д1, 03.12.2026): no ranking, no count, no face.
+    const copied = { title: "Copied as it is", category: "film_tv", tiers: [TIER], items: [{ title: "One", tierIndex: null }] };
+    const copiedSource = await call(await newAuthor("erased-copied"), "POST", "/lists", copied);
+    assert.equal(copiedSource.status, 201, JSON.stringify(copiedSource));
+    const copier = await newAuthor("erased-copier");
+    const sourceVersion = Number((await call(copier, "GET", `/lists/${copiedSource.body.id}`)).body.updatedAt);
+    await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(uidOf(copier)).set({ at: FieldValue.serverTimestamp() });
+    erased(await call(copier, "POST", "/lists", { ...copied, items: [{ title: "One", tierIndex: 0 }], takenFrom: copiedSource.body.id, sourceVersion }));
+    assert.equal((await db.collection("rankings").doc(`${copiedSource.body.id}_${uidOf(copier)}`).get()).exists, false);
+    assert.equal(((await db.collection("publishedLists").doc(String(copiedSource.body.id)).get()).data() ?? {}).rankingCount, 0);
+    assert.deepEqual((await bucket.getFiles({ prefix: `avatars/${uidOf(copier)}/` }))[0].map((file) => file.name), []);
   });
 
   it("counts a publication and its removal in its section at once, not after the counts' ten minutes", async () => {
@@ -890,6 +903,55 @@ describe("the proxy under the demo emulators", () => {
     const again = await call(author, "POST", `/lists/${id}`, { ...body, title: "Hidden smoke list, again" });
     assert.equal(again.status, 200, JSON.stringify(again.body));
     assert.equal((await lists.doc(id).get()).get("underReview"), true);
+  });
+
+  it("takes the author's next Update after a late catalogue copy moved the list's revision, from the site's and the app's copy (Web, 04.12.2026)", async () => {
+    // The real write a late copy makes (copyQueuedPictures → rewritePictures), here against the emulator.
+    if (!getApps().some((app) => app.name === "[DEFAULT]")) initializeApp({ projectId: PROJECT });
+    const db = getFirestore();
+    const author = await newAuthor("late-copy");
+    const FILM = "https://image.tmdb.org/t/p/w500/late-copy.jpg";
+    const COPY = `https://firebasestorage.googleapis.com/v0/b/${PROJECT}.appspot.com/o/published%2Flate%2Fw-0123456789abcdef0123456789abcdef?alt=media`;
+    const body = { title: "New films, copied late", category: "film_tv", tiers: [TIER], items: [{ title: "A new film", imageUrl: FILM, tierIndex: 0 }] };
+    const published = await call(author, "POST", "/lists", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    const saved = Number(published.body.revision);
+    const late = () => rewritePictures(db.collection("publishedLists").doc(id), (shown) => ({
+      ...shown,
+      items: shown.items.map((item) => ({ ...item, imageUrl: item.imageUrl === FILM ? COPY : item.imageUrl })),
+      previewImages: shown.previewImages.map((url) => (url === FILM ? COPY : url)),
+      coverImageUrl: shown.coverImageUrl === FILM ? COPY : shown.coverImageUrl,
+    }), async () => undefined);
+    assert.equal(await late(), true);
+    assert.equal(Number((await call(author, "GET", `/lists/${id}`)).body.revision), saved + 1, "the copy moved the revision");
+
+    // The site: the revision its last save answered.
+    const site = await call(author, "POST", `/lists/${id}`, { ...body, title: "New films, updated on the site", baseRevision: saved });
+    assert.equal(site.status, 200, JSON.stringify(site.body));
+    // The app: the revision read back after the copy; another late copy in between changes nothing.
+    const read = Number((await call(author, "GET", `/lists/${id}`)).body.revision);
+    assert.equal(await late(), true);
+    const app = await call(author, "POST", `/lists/${id}`, { ...body, title: "New films, updated in the app", baseRevision: read });
+    assert.equal(app.status, 200, JSON.stringify(app.body));
+    // Still refused: a copy read before somebody's content write.
+    const stale = await call(author, "POST", `/lists/${id}`, { ...body, title: "From an old copy", baseRevision: saved });
+    assert.deepEqual([stale.status, stale.body.code], [409, "LIST_CHANGED"], JSON.stringify(stale.body));
+  });
+
+  it("keeps a list hidden by a report that came while its author's Update was on its way (QA Д2, 03.12.2026)", async () => {
+    const author = (await passwordAccount((await identity("signUp", {})).idToken, `hide-race-${Date.now().toString(36)}@e2e.test`)).idToken;
+    const body = { title: "Hidden during the Update", category: "film_tv", tiers: [TIER], items: [{ title: "Card", tierIndex: 0 }] };
+    const published = await call(author, "POST", "/lists", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    const db = getFirestore(initializeApp({ projectId: PROJECT }, "smoke-hide-race"));
+    await db.collection(E2E_HIDE_DURING_WRITE_MARKS).doc(id).set({ at: FieldValue.serverTimestamp() });
+
+    const updated = await call(author, "POST", `/lists/${id}`, { ...body, title: "Hidden during the Update, changed", baseRevision: published.body.revision });
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal((await db.collection("publishedLists").doc(id).get()).get("underReview"), true);
+    assert.equal((await call(await (async () => (await identity("signUp", {})).idToken)(), "GET", `/lists/${id}`)).status, 404);
   });
 
   it("leaves a list its author removed removed when staff dismiss its reports", async () => {
