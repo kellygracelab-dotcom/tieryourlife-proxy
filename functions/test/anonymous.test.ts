@@ -33,7 +33,7 @@ describe("anonymityAfter", () => {
 
 describe("shownAuthor", () => {
   it("names the author of a list published with a name", () => {
-    assert.deepEqual(shownAuthor(list), { ...list, anonymous: false, authorNameMissing: false });
+    assert.deepEqual(shownAuthor(list), { ...list, anonymous: false });
     assert.equal(isAnonymous({ ...list, anonymous: false }), false);
     assert.equal(isAnonymous({ ...list, anonymous: true }), true);
   });
@@ -44,14 +44,13 @@ describe("shownAuthor", () => {
       authorName: "",
       authorPhotoUrl: null,
       anonymous: true,
-      authorNameMissing: false,
     });
   });
 });
 
 describe("ownAuthor", () => {
   it("tells the author it is theirs, and that it goes out without their name", () => {
-    assert.deepEqual(ownAuthor({ ...list, anonymous: true }), { ...list, anonymous: true, authorNameMissing: false });
+    assert.deepEqual(ownAuthor({ ...list, anonymous: true }), { ...list, anonymous: true });
   });
 });
 

@@ -41,6 +41,7 @@ import {
   fillVisible,
   isAnonymous,
   mineFor,
+  nameMissingField,
   ownAuthor,
   shownAuthor,
   viewerFollowsFor,
@@ -4545,7 +4546,7 @@ function toRanking(data: StoredRanking, viewer: { mine: boolean; likedByMe: bool
   return {
     uid: data.uid,
     authorName: data.authorName,
-    authorNameMissing: data.authorNameMissing === true,
+    ...nameMissingField(data.authorNameMissing === true),
     authorPhotoUrl: data.authorPhotoUrl ?? null,
     arrangement: data.arrangement ?? [],
     rows: rowsFromDocument(data.rows),

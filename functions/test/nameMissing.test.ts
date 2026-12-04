@@ -22,9 +22,9 @@ describe("unnamedRankingLocalizesWithoutRenamingRealAuthor", () => {
   it("carries the mark on a named list, never on an anonymous or a house list, and false on old records", () => {
     const list = { authorUid: "u1", authorName: "Anonymous", authorPhotoUrl: null };
     assert.equal(shownAuthor({ ...list, authorNameMissing: true }).authorNameMissing, true);
-    assert.equal(shownAuthor({ ...list, authorNameMissing: true, anonymous: true }).authorNameMissing, false);
+    assert.equal("authorNameMissing" in shownAuthor({ ...list, authorNameMissing: true, anonymous: true }), false);
     assert.equal(shownAuthor({ ...list, authorNameMissing: true, anonymous: true }).authorName, "");
-    assert.equal(shownAuthor(list).authorNameMissing, false, "a record from before the mark reads as a name given");
+    assert.equal("authorNameMissing" in shownAuthor(list), false, "a record from before the mark reads as a name given, and the answer is as before");
     assert.equal(ownAuthor({ ...list, authorNameMissing: true }).authorNameMissing, true);
     assert.equal(bylineOf(person(null)).nameMissing, true);
     assert.equal(bylineOf(person("Anonymous")).nameMissing, false);
@@ -35,7 +35,7 @@ describe("unnamedRankingLocalizesWithoutRenamingRealAuthor", () => {
     const placing = (authorNameMissing: boolean, anonymous = false) =>
       authorRanking({ authorUid: "u1", authorName: "Anonymous", authorPhotoUrl: null, anonymous, authorNameMissing, tiers: [], items: [] } as never, 0, { uid: "x", isAnonymous: false });
     assert.equal(placing(true).authorNameMissing, true);
-    assert.equal(placing(false).authorNameMissing, false);
-    assert.equal(placing(true, true).authorNameMissing, false);
+    assert.equal("authorNameMissing" in placing(false), false);
+    assert.equal("authorNameMissing" in placing(true, true), false);
   });
 });
