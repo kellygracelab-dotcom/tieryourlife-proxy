@@ -74,6 +74,25 @@ describe("Crashlytics import (20.11.2026)", () => {
     assert.equal(newerVersion("1.10", "1.9"), false);
   });
 
+  it("never asks production's BigQuery under an emulator, and notes the wait (QA Н1, 03.12.2026)", async () => {
+    const written = fakeFirestore();
+    const asked: unknown[] = [];
+    mock.method(globalThis, "fetch", async (url: unknown) => {
+      asked.push(url);
+      throw new Error("no network in this test");
+    });
+    const was = process.env.FUNCTIONS_EMULATOR;
+    process.env.FUNCTIONS_EMULATOR = "true";
+    try {
+      assert.equal(await importCrashlytics(NOW), "waiting_for_dataset");
+    } finally {
+      if (was === undefined) delete process.env.FUNCTIONS_EMULATOR;
+      else process.env.FUNCTIONS_EMULATOR = was;
+    }
+    assert.deepEqual(asked, []);
+    assert.equal(written.get("_status")!.state, "waiting_for_dataset");
+  });
+
   it("notes the wait and stops when the dataset is not there yet", async () => {
     const written = fakeFirestore();
     const asked: string[] = [];

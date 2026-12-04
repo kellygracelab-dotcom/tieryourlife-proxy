@@ -14,7 +14,7 @@ import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
-import { E2E_ERASED_DURING_WRITE, isDemoEmulator, secretsOutsideDemo } from "./emulator";
+import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
 import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
@@ -274,7 +274,7 @@ import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { countSubjectReports, fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
@@ -2825,7 +2825,7 @@ async function rewriteWhere(
   change: Record<string, unknown>,
 ): Promise<void> {
   // A list's section or topic is what it shows too: an editor's older copy must not put it back.
-  const write = collection === PUBLISHED ? { ...change, ...nextRevision() } : change;
+  const write = collection === PUBLISHED ? { ...change, ...nextRevision(), ...contentWritten() } : change;
   await inPages(collection, field, value, [], WRITES_PER_BATCH, (batch, doc) => {
     batch.update(doc.ref, write);
   });
@@ -3724,12 +3724,19 @@ async function publish(
     // it, as waiting twins always have, for a moderator to merge.
     // The e2e has the account erased here, after its sign-in was checked, as another phone could.
     if (isDemoEmulator() && document.title.includes(E2E_ERASED_DURING_WRITE)) await markErased(identity.uid);
+    // The e2e has the list hidden here, as a weighty report arriving meanwhile would (QA Д2).
+    if (isDemoEmulator() && existingId && (await db.collection(E2E_HIDE_DURING_WRITE_MARKS).doc(existingId).get()).exists) {
+      await collection.doc(existingId).update({ underReview: true });
+    }
     let revision = 0;
     // The same Update, written by its first sending: its answer is given again.
     const writtenBefore: { stored: StoredList | null; waiting: boolean } = { stored: null, waiting: false };
     const earlier = await db.runTransaction(async (transaction) => {
       // An erasure that began since the sign-in was checked: nothing of this account is written now.
       if (await erasedWithin(transaction, identity.uid)) return ACCOUNT_ERASED;
+      // A topic the list joins now is there as it is written, or the list waits for the next try (Codex audit PX17, B15).
+      const joins = !(holdThis && existingId) && !(topicRef !== null && attachment.kind === "create") && topicId !== null && topicId !== (approved?.topicId ?? null);
+      if (joins && (await joinsGoneTopic(transaction, topicId))) return PUBLICATION_CHANGED;
       // The same board's first request got here first: its list stands, and this one writes nothing.
       if (fromBoard !== null) {
         const there = await transaction.get(fromBoard);
@@ -3767,9 +3774,16 @@ async function publish(
         ? pruneTranslations(current?.translations, translatableStrings(list)).translations
         : null;
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
-      const fields = { ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }), revision, sentKey };
+      const fields = {
+        ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
+        revision,
+        sentKey,
+        // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
+        // flag read before the transaction was written back over the hiding (QA Д2, 03.12.2026).
+        ...(current?.underReview === true ? { underReview: true } : {}),
+      };
       // A new Update of the author's ends the wait of the one before and any refusal's mark.
-      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
+      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete(), ...contentWritten() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
       // Held, the Update is kept apart and the list is left as it is but for the mark its author sees.
       const pendingWrite = holdThis && existingId ? (() => {
         const { list: waiting, cleared } = pendingFieldsOf(document);
@@ -4014,8 +4028,9 @@ const HOUSE_PICTURE_RETRY_MS = 60_000;
 const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist"]);
 
 /** Whether [stored] is the revision that this very Update ([sentKey], read at [baseRevision]) wrote. */
-function sameUpdateAgain(stored: { revision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
-  return baseRevision !== null && stored.sentKey === sentKey && revisionOf(stored) === baseRevision + 1;
+function sameUpdateAgain(stored: { revision?: unknown; contentRevision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
+  // The content's revision: pictures copied after the first sending do not make it another Update.
+  return baseRevision !== null && stored.sentKey === sentKey && contentRevisionOf(stored) === baseRevision + 1;
 }
 
 /**
@@ -4206,8 +4221,13 @@ async function rank(
   const list = db.collection(PUBLISHED).doc(listId);
   const ranking = db.collection(RANKINGS).doc(`${listId}_${identity.uid}`);
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
+  // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+  if (isDemoEmulator() && (await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(identity.uid).get()).exists) await markErased(identity.uid);
   let shownBefore: string[] = [];
   const outcome = await db.runTransaction(async (transaction) => {
+    // An erasure that began since the sign-in was checked: nothing of this account is written now (QA Д1,
+    // 03.12.2026: an unchanged copy published as a ranking just before DELETE /boards/account outlived it).
+    if (await erasedWithin(transaction, identity.uid)) return "erased";
     const [source, existing] = await Promise.all([transaction.get(list), transaction.get(ranking)]);
     if (boardUid) {
       const board = await transaction.get(db.collection("accounts").doc(identity.uid).collection("boards").doc(boardUid));
@@ -4240,6 +4260,12 @@ async function rank(
     }
     return "saved";
   });
+  if (outcome === "erased") {
+    // The face this request may have copied after the erasure cleared the folder goes too.
+    await dropFacesOfErased(identity.uid);
+    response.status(401).json(ACCOUNT_ERASED_BODY);
+    return;
+  }
   if (outcome !== "saved") return publicationRefused(response, outcome === "changed" ? { code: "LIST_CHANGED" } : { code: "INVALID", detail: "sourceIndex" });
   // Retired, not deleted (B20, 03.12.2026): boards and Continue entries that copied the ranking may still
   // show them. The daily upkeep deletes each 30 days on, once nothing names it (CONTRACT.md, "Copies a list stops showing").
@@ -4837,7 +4863,7 @@ async function resolveAttachment(identity: Identity, request: TopicRequest, chos
  * would otherwise leave every list they had already published showing whoever
  * they used to be.
  */
-async function refreshAuthor(response: Response, identity: Identity): Promise<void> {
+export async function refreshAuthor(response: Response, identity: Identity): Promise<void> {
   if (identity.isAnonymous) {
     response.status(403).json({ error: "Sign in first", code: "NOT_SIGNED_IN" });
     return;
@@ -4851,12 +4877,18 @@ async function refreshAuthor(response: Response, identity: Identity): Promise<vo
   }
 
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
+  // A waiting Update's copy of the byline too, so approving it later does not bring the old one back
+  // (Codex audit PX15, B12, 03.12.2026). Its anonymity is the author's choice in that Update and stays.
+  const waiting = await db.collection(PENDING_UPDATES).where("authorUid", "==", identity.uid).get();
   const batch = db.batch();
   for (const doc of mine.docs) {
     batch.update(doc.ref, {
       authorName: identity.name ?? "Anonymous",
       authorPhotoUrl: face,
     });
+  }
+  for (const doc of waiting.docs) {
+    batch.update(doc.ref, { "list.authorName": identity.name ?? "Anonymous", "list.authorPhotoUrl": face });
   }
   await batch.commit();
   response.status(200).json({ updated: mine.size });
@@ -5698,7 +5730,15 @@ async function editTopic(response: Response, identity: Identity, topicId: string
 }
 
 /** The owner removing a topic no list carries any more; whoever followed it stops. */
-async function deleteTopic(response: Response, identity: Identity, topicId: string): Promise<void> {
+/**
+ * Whether the topic a list is about to join is gone, read in the publishing transaction: a topic deleted
+ * after the list's place was decided must not be named by it (Codex audit PX17, B15, 03.12.2026).
+ */
+export async function joinsGoneTopic(transaction: FirebaseFirestore.Transaction, topicId: string): Promise<boolean> {
+  return !(await transaction.get(getFirestore().collection(TOPICS).doc(topicId))).exists;
+}
+
+export async function deleteTopic(response: Response, identity: Identity, topicId: string): Promise<void> {
   const role = await roleOf(identity);
   if (role !== "owner") {
     response.status(403).json({ error: "Not yours", code: "NOT_YOURS", ...(role === null ? {} : { detail: "owner_only" }) });
@@ -5710,22 +5750,28 @@ async function deleteTopic(response: Response, identity: Identity, topicId: stri
   }
   const db = getFirestore();
   const ref = db.collection(TOPICS).doc(topicId);
-  const snapshot = await ref.get();
-  if (!snapshot.exists) {
+  // The topic read, its lists counted and the topic deleted in one transaction: a list published into it
+  // meanwhile is either counted here or finds it gone (`joinsGoneTopic`), so no list names a topic that is
+  // not there (Codex audit PX17, B15, 03.12.2026).
+  const outcome = await db.runTransaction(async (transaction): Promise<"gone" | "deleted" | number> => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return "gone";
+    const lists = (await transaction.get(db.collection(PUBLISHED).where("topicId", "==", topicId).count())).data().count;
+    if (!decideTopicDeletion(lists).ok) return lists;
+    const stored = snapshot.data() as StoredTopic;
+    transaction.delete(ref);
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "topic.delete", `${TOPICS}/${topicId}`, { name: stored.name, status: stored.status }, null));
+    return "deleted";
+  });
+  if (outcome === "gone") {
     response.status(404).json({ error: "No such topic", code: "NOT_FOUND" });
     return;
   }
-  const lists = await countWhere(PUBLISHED, "topicId", topicId);
-  if (!decideTopicDeletion(lists).ok) {
-    response.status(409).json({ error: "Lists still carry that topic", code: "NOT_EMPTY", detail: "lists", lists });
+  if (typeof outcome === "number") {
+    response.status(409).json({ error: "Lists still carry that topic", code: "NOT_EMPTY", detail: "lists", lists: outcome });
     return;
   }
   await deleteWhere(TOPIC_FOLLOWS, "topicId", topicId);
-  const stored = snapshot.data() as StoredTopic;
-  const batch = db.batch();
-  batch.delete(ref);
-  auditInBatch(batch, auditEntry(identity.uid, role, "topic.delete", `${TOPICS}/${topicId}`, { name: stored.name, status: stored.status }, null));
-  await batch.commit();
   // Public by address; with the topic gone nothing names them.
   await discardTopicPictures(topicId);
   response.status(204).send();
@@ -5814,7 +5860,7 @@ async function moveList(response: Response, identity: Identity, listId: string, 
       { category: stored.category, topicId: from },
       { category: update.category, topicId: update.topicId },
     );
-    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1 });
+    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...contentWritten() });
     const change = changedFields(stored as unknown as Record<string, unknown>, update);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.move", `${PUBLISHED}/${listId}`, change.before, change.after));
     if (from !== null && from !== update.topicId) {
@@ -6732,6 +6778,7 @@ async function putTranslations(response: Response, identity: Identity, id: strin
       translations: decision.translations,
       updatedAt: FieldValue.serverTimestamp(),
       revision: revisionOf(doc.data()) + 1,
+      ...contentWritten(),
       ...searchAfterTranslations(list.title, titleNames(list.title, decision.translations)),
     });
     const counts = Object.fromEntries(Object.entries(decision.translations).map(([locale, entries]) => [locale, Object.keys(entries).length]));
