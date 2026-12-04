@@ -4870,7 +4870,7 @@ export async function refreshAuthor(response: Response, identity: Identity): Pro
     });
   }
   for (const doc of waiting.docs) {
-    batch.update(doc.ref, { "list.authorName": identity.name ?? "Anonymous", "list.authorPhotoUrl": face });
+    batch.update(doc.ref, { "list.authorName": publicNameOf(identity).name, "list.authorNameMissing": publicNameOf(identity).missing, "list.authorPhotoUrl": face });
   }
   await batch.commit();
   response.status(200).json({ updated: mine.size });
