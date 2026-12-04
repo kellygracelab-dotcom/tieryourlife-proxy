@@ -6,6 +6,7 @@ import { sweepExpiredBans } from "./banIdentities";
 import { countAccount, emptyAccounts, saveAccountCounts, sweepStats } from "./stats";
 import { importCrashlytics } from "./crashlytics";
 import { sweepDailyCounters, sweepSearchMisses } from "./dailyCounters";
+import { sweepWarmReceipts } from "./pictureWarm";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
 
 /** Firebase's own ceiling for one page of users, and for one batch delete. */
@@ -52,6 +53,10 @@ export const sweepGuests = onSchedule(
     await sweepSearchMisses(nowMs)
       .then((removed) => console.log(`Search misses sweep: ${removed} removed`))
       .catch((error) => console.error("Search misses sweep failed", error));
+    // Picture warm-up jobs past their receipt days (`pictureWarm.ts`).
+    await sweepWarmReceipts(nowMs)
+      .then((removed) => console.log(`Picture warm-up sweep: ${removed} removed`))
+      .catch((error) => console.error("Picture warm-up sweep failed", error));
     // Google's crash numbers from the Crashlytics export (`crashlytics.ts`); waits quietly until it exists.
     console.log(`Crashlytics import: ${await importCrashlytics(nowMs)}`);
     const auth = getAuth();

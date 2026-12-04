@@ -333,6 +333,37 @@ export function searchLanguage(raw: unknown): string {
   return language;
 }
 
+/**
+ * Steam's own names for languages (its Web API language codes), by the search language (`searchLanguage`).
+ * Anything not here is asked in English (Codex audit PX24, 03.12.2026).
+ */
+const STEAM_LANGUAGES: Readonly<Record<string, string>> = {
+  en: "english", ar: "arabic", bg: "bulgarian", cs: "czech", da: "danish", de: "german", el: "greek",
+  es: "spanish", fi: "finnish", fr: "french", hu: "hungarian", id: "indonesian", it: "italian",
+  ja: "japanese", ko: "koreana", nl: "dutch", no: "norwegian", nb: "norwegian", pl: "polish",
+  pt: "portuguese", "pt-BR": "brazilian", ro: "romanian", ru: "russian", sv: "swedish", th: "thai",
+  tr: "turkish", uk: "ukrainian", vi: "vietnamese", zh: "schinese", "zh-CN": "schinese",
+  "zh-Hans": "schinese", "zh-TW": "tchinese", "zh-HK": "tchinese", "zh-Hant": "tchinese",
+};
+
+/** The language Steam is asked in for a search in [language]: its own name for it, English when it has none. */
+export function steamLanguageOf(language: string): string {
+  return STEAM_LANGUAGES[language] ?? STEAM_LANGUAGES[language.split("-")[0] ?? ""] ?? "english";
+}
+
+/**
+ * The language a stored Steam cover was found in, read off its file name (`library_capsule_ukrainian_2x.jpg`):
+ * a refresh asks in it, so the same cover comes back rather than another language's. English for the rest.
+ */
+export function steamLanguageOfCover(url: string): string {
+  const name = /\/([^/?]+)\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.exec(url)?.[1] ?? "";
+  const known = new Set(Object.values(STEAM_LANGUAGES));
+  return name.split("_").find((part) => known.has(part)) ?? "english";
+}
+
+/** Steam is asked as from the United States: the server asks, not the reader's phone, and no country is promised. */
+export const STEAM_COUNTRY = "US";
+
 export function hitScore(hit: PictureHit, typed: string): number {
   return Math.min(matchScore(hit.title, typed), hit.alias ? matchScore(hit.alias, typed) : 3);
 }
