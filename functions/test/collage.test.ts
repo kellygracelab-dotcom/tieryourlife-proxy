@@ -1,18 +1,52 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Timestamp } from "firebase-admin/firestore";
-import { collageUrlOf, toSummary } from "../src/community";
+import { collageArtOf, toSummary } from "../src/community";
+import { warmAddresses } from "../src/pictureWarm";
+import { automaticPreviews, type PublishedItem } from "../src/publishing";
 
-const pictures = ["https://image.tmdb.org/t/p/w342/a.jpg", "https://image.tmdb.org/t/p/w342/b.jpg"];
+const pictures = ["https://example.test/a.jpg", "https://example.test/b.jpg"];
 const stored = {
   authorUid: "u", authorName: "A", authorPhotoUrl: null, title: "T", titleLower: "t", category: "games", tiers: [], items: [], itemCount: 0,
   coverImageUrl: null, previewImages: pictures, tierColors: [], updatedAt: Timestamp.fromMillis(1795500000123),
 };
 
 describe("a list's collage as one picture (23.11.2026)", () => {
-  it("names the website's collage, versioned by the last save", () => {
-    assert.equal(collageUrlOf("AbC123", null, pictures, 1795500000123), "https://tieryourlife.com/img/collage/AbC123.webp?v=1795500000123");
-    assert.equal(toSummary("AbC123", stored as never).collageUrl, "https://tieryourlife.com/img/collage/AbC123.webp?v=1795500000123");
+  it("matches Web's 1× drawing key for absent, invalid, normalized and reordered crops, including warm-up", () => {
+    const base = "https://tieryourlife.com/img/collage/fixture01.webp?v=";
+    const cropped = [
+      { imageUrl: pictures[0], pictureFocus: { x: -1, y: 0, zoom: 1 } },
+      { imageUrl: pictures[0], pictureFocus: { zoom: 2, y: 0.25, extra: 42, x: 0.5 } },
+      { imageUrl: pictures[0], pictureFocus: { x: 0, y: 0, zoom: 4 } },
+    ];
+    for (const [data, key] of [
+      [stored, "ad6205393f03f5939f7c106f5634d5db"],
+      [{ ...stored, items: cropped }, "6b46032817948fa5c09734b37269a2fd"],
+      [{ ...stored, previewImages: [...pictures].reverse() }, "d89c5243db1aa5c066b3cad5a8ce9f91"],
+    ] as const) {
+      const feed = toSummary("fixture01", data as never).collageUrl;
+      const warm = collageArtOf("fixture01", data).collageUrl ?? null;
+      assert.equal(feed, base + key);
+      assert.deepEqual(warmAddresses([], [], warm), [feed, feed + "&s=2"]);
+    }
+  });
+
+  it("keeps the same drawing through edits outside the selected six, and changes on a selected poster replacement", () => {
+    const items: PublishedItem[] = Array.from({ length: 7 }, (_, at) => ({
+      title: String(at), imageUrl: "https://example.test/" + at, tierIndex: null,
+    }));
+    const summary = (cards: PublishedItem[], time: number) => toSummary("fixture01", {
+      ...stored, items: cards, title: String(time), updatedAt: Timestamp.fromMillis(time), previewImages: automaticPreviews(cards),
+    } as never);
+    const first = summary(items.slice(0, 6), 100);
+    const seventh = summary(items, 200);
+    assert.equal(first.collageUrl, seventh.collageUrl);
+    assert.notEqual(first.updatedAt, seventh.updatedAt);
+    const promoted = summary(items.map((card, i) => i === 6 ? { ...card, tierIndex: 0 } : card), 201);
+    assert.notEqual(first.collageUrl, promoted.collageUrl);
+    assert.notEqual(first.collageUrl, summary(items.map((card, i) => i === 3 ? { ...card, imageUrl: "https://example.test/new-copy" } : card), 100).collageUrl);
+    const duplicate = [items[0]!, ...items];
+    assert.deepEqual(automaticPreviews(duplicate), automaticPreviews(items));
   });
 
   it("is left out for a card with a cover of its own or fewer than two pictures", () => {

@@ -1,6 +1,6 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
-import { collageUrlOf, webPicture } from "./community";
+import { collageArtOf } from "./community";
 import { handlePictureWarm, PICTURE_WARM_JOBS, warmPictures as askSite, type PictureWarmWork } from "./pictureWarm";
 
 /**
@@ -25,14 +25,12 @@ export const warmPictures = onDocumentCreated(
   },
 );
 
-/** The collage as the feed card names it (community.ts `collageOf`), read when the job runs. */
+/** Resolve the current published art when the job runs, including its crops. */
 export const pictureWarmWork: PictureWarmWork = {
   async collageOf(listId) {
     const list = await getFirestore().collection("publishedLists").doc(listId).get();
-    if (!list.exists) return null;
-    const previews = ((list.get("previewImages") as unknown[] | undefined) ?? []).filter((one) => webPicture(one) !== null) as string[];
-    const updatedAt = list.get("updatedAt") as { toMillis(): number } | undefined;
-    return collageUrlOf(listId, webPicture(list.get("coverImageUrl")), previews, updatedAt?.toMillis() ?? 0);
+    const data = list.data();
+    return data ? collageArtOf(listId, data).collageUrl ?? null : null;
   },
   warm: (addresses) => askSite(addresses),
 };

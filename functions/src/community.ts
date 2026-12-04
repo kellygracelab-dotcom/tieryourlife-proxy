@@ -108,6 +108,7 @@ import {
   REPORT_PAGE_SIZE,
   MAX_TITLE_LENGTH,
   MAX_LISTS_PER_AUTHOR,
+  automaticPreviews,
   decidePublish,
   keptPictureFocus,
   picturesWanted,
@@ -623,15 +624,6 @@ function refuse(response: Response, decision: Exclude<PublishDecision, { ok: tru
 /** Where the website draws a list's collage as one picture (Web's `/img/collage`, 23.11.2026). */
 const COLLAGE_BASE = "https://tieryourlife.com/img/collage/";
 
-/**
- * The address of a list's cover collage as one picture, when its card shows a collage: no cover of its
- * own and two pictures or more. `v` is the list's `updatedAt`, which every publication and Update move,
- * so a browser keeps a version for good and a new one is a new address (cover-collage BRIEF, Decision).
- */
-export function collageUrlOf(id: string, cover: string | null, previews: readonly string[], updatedAtMs: number): string | null {
-  return cover === null && previews.length >= 2 ? `${COLLAGE_BASE}${encodeURIComponent(id)}.webp?v=${updatedAtMs}` : null;
-}
-
 /** Old lists keep the word "null" as their cover; only a web address goes out as a picture. */
 export function webPicture(value: unknown): string | null {
   return typeof value === "string" && value.startsWith("https://") ? value : null;
@@ -646,30 +638,36 @@ export function webPicture(value: unknown): string | null {
 export function previewFocusOf(previews: readonly string[], items: readonly unknown[] | undefined): { previewFocus?: (CoverFocus | null)[] } {
   const focusOf = new Map<string, CoverFocus>();
   for (const raw of items ?? []) {
-    const card = raw as { imageUrl?: unknown; pictureFocus?: CoverFocus } | null;
-    if (card && typeof card.imageUrl === "string" && card.pictureFocus && !focusOf.has(card.imageUrl)) focusOf.set(card.imageUrl, card.pictureFocus);
+    const card = raw as { imageUrl?: unknown; pictureFocus?: unknown } | null;
+    if (!card || typeof card.imageUrl !== "string" || !card.pictureFocus || focusOf.has(card.imageUrl)) continue;
+    const focus = readFocus(card.pictureFocus);
+    if (focus !== null && focus !== "invalid") focusOf.set(card.imageUrl, focus);
   }
   const previewFocus = previews.map((url) => focusOf.get(url) ?? null);
   return previewFocus.some((one) => one !== null) ? { previewFocus } : {};
 }
 
-/**
- * A list as one reader is told it: an anonymous one by nobody, and so is a
- * copy's credit to one; `mine` when the reader is the one who published it,
- * and whether they follow its author when `followed` says whom they follow.
- */
-/** `collageUrl` when the card shows a collage; nothing otherwise, so other cards read as they did. */
-function collageOf(id: string, data: StoredList): { collageUrl?: string } {
-  const url = collageUrlOf(id, webPicture(data.coverImageUrl), (data.previewImages ?? []).filter((one) => webPicture(one) !== null), data.updatedAt?.toMillis() ?? 0);
-  return url === null ? {} : { collageUrl: url };
+/** Feed and warm-up use the same stored URLs and normalized crops as Web's 1× collagePath. */
+export function collageArtOf(id: string, data: { coverImageUrl?: unknown; previewImages?: unknown; items?: unknown }) {
+  const coverImageUrl = webPicture(data.coverImageUrl);
+  const previewImages: string[] = (Array.isArray(data.previewImages) ? data.previewImages : [])
+    .filter((url): url is string => webPicture(url) !== null);
+  const focus = previewFocusOf(previewImages, Array.isArray(data.items) ? data.items : undefined);
+  const art = { coverImageUrl, previewImages, ...focus };
+  if (coverImageUrl !== null || previewImages.length < 2) return { ...art, collageUrl: undefined };
+  const pictures = previewImages.map((url, index) => ({ url, focus: focus.previewFocus?.[index] ?? null }));
+  const version = createHash("sha256").update(JSON.stringify({ look: 1, pictures })).digest("hex").slice(0, 32);
+  return { ...art, collageUrl: `${COLLAGE_BASE}${encodeURIComponent(id)}.webp?v=${version}` };
 }
 
+/** A list as one reader is told it, with that reader's ownership and follow state. */
 export function toSummary(
   id: string,
   data: StoredList,
   reader: ListReader | null = null,
   followed: ReadonlySet<string> | null = null,
 ) {
+  const { collageUrl, ...art } = collageArtOf(id, data);
   return {
     id,
     title: data.title,
@@ -682,12 +680,10 @@ export function toSummary(
       : tierCountsOf((data.tiers ?? []).length, (data.items ?? []) as { tierIndex?: unknown }[]),
     category: data.category ?? "other",
     itemCount: data.itemCount,
-    coverImageUrl: webPicture(data.coverImageUrl),
-    ...(data.coverFocus && webPicture(data.coverImageUrl) !== null ? { coverFocus: data.coverFocus } : {}),
+    ...art,
+    ...(data.coverFocus && art.coverImageUrl !== null ? { coverFocus: data.coverFocus } : {}),
     ...(data.listSource ? { listSource: data.listSource } : {}),
-    previewImages: (data.previewImages ?? []).filter((url) => webPicture(url) !== null),
-    ...previewFocusOf((data.previewImages ?? []).filter((url) => webPicture(url) !== null), data.items),
-    ...collageOf(id, data),
+    ...(collageUrl === undefined ? {} : { collageUrl }),
     tierColors: data.tierColors ?? [],
     topicId: data.topicId ?? null,
     topicName: data.topicName ?? null,
@@ -3635,6 +3631,7 @@ async function publish(
     const adopted = await adoptForeignCopies(target, settle(decision.draft, addresses), { ...copies, previous: previousPictures });
     const adoption = { adoptionMs: Date.now() - adoptionStart, adoptedCopies: saved.length - beforeAdoption };
     const list = withCatalogueCopies(withCopies(adopted.list, outside.copies), catalogue.copies);
+    if (decision.draft.coverImageUrls.length === 0) list.previewImages = automaticPreviews(list.items);
     // A copy of a copy holds the original's pictures too, and goes with them.
     const ownNames = publishedNamesIn(target, [
       ...list.items.map((item) => item.imageUrl),
