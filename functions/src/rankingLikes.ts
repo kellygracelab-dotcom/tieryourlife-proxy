@@ -6,7 +6,7 @@
  * rest of the deciding; `community.ts` does the reads and writes.
  */
 
-import { shownAuthor } from "./anonymous";
+import { nameMissingField, shownAuthor } from "./anonymous";
 import { rowsFromArrangement } from "./rankings";
 
 /** One document per like: `{likerUid}:{rankingDocId}`, so a second like of the same ranking is the same document. */
@@ -137,6 +137,7 @@ export function rankingsPage<T extends RankingKey>(rankings: readonly T[], after
 export interface AuthoredList {
   authorUid: string;
   authorName: string;
+  authorNameMissing?: boolean;
   authorPhotoUrl?: string | null;
   anonymous?: boolean;
   tiers?: unknown[];
@@ -161,6 +162,7 @@ export function authorRanking(list: AuthoredList, updatedAtMs: number, reader: {
   return {
     uid: shown.authorUid,
     authorName: shown.authorName,
+    ...nameMissingField(shown.authorNameMissing === true),
     authorPhotoUrl: shown.authorPhotoUrl,
     arrangement,
     rows,
