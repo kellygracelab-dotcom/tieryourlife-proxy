@@ -6,7 +6,7 @@ import { collageArtOf, collageVersionForWrite } from "../src/collageArt";
 import { warmAddresses } from "../src/pictureWarm";
 import { automaticPreviews, type PublishedItem } from "../src/publishing";
 import { createHash } from "node:crypto";
-import { changedCollageBytes, refreshedDigest, selectedByteFields } from "../src/collageRefresh";
+import { changedCollageBytes, refreshedDigest, saveRefreshedCopy, selectedByteFields } from "../src/collageRefresh";
 
 const pictures = ["https://example.test/a.jpg", "https://example.test/b.jpg"];
 const stored = {
@@ -101,5 +101,19 @@ describe("a list's collage as one picture (23.11.2026)", () => {
       return tags;
     }), { collageBytes: patch });
     assert.deepEqual(await selectedByteFields({ ...list, collageBytes: patch }, stored, [], noRead), { collageBytes: {} });
+  });
+
+  it("leaves a concurrent takedown or moderation metadata change alone", async () => {
+    const bytes = Buffer.from("new bytes");
+    const file = {
+      metadata: { generation: "23", metageneration: "4", md5Hash: "old", metadata: { safeSearchEdge: "held", retiredAt: "100" } },
+      save: async (_bytes: Buffer, opts: { preconditionOpts: object; metadata: { metadata: Record<string, string> } }) => {
+        assert.deepEqual(opts.preconditionOpts, { ifGenerationMatch: "23", ifMetagenerationMatch: "4" });
+        assert.equal(opts.metadata.metadata.safeSearchEdge, "held");
+        assert.equal(opts.metadata.metadata.retiredAt, "100");
+        throw Object.assign(new Error("generation changed"), { code: 412 });
+      },
+    };
+    assert.equal(await saveRefreshedCopy(file as never, bytes, "image/jpeg", {}), null);
   });
 });

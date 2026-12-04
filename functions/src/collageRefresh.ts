@@ -32,7 +32,8 @@ export async function saveRefreshedCopy(file: File, bytes: Buffer, type: string,
     }
     if (tag) custom.collageBytes = tag;
     await file.save(bytes, {
-      contentType: type, resumable: false, metadata: { metadata: custom }, preconditionOpts: { ifGenerationMatch: generation },
+      contentType: type, resumable: false, metadata: { metadata: custom },
+      preconditionOpts: { ifGenerationMatch: generation, ifMetagenerationMatch: file.metadata.metageneration },
     });
     return { tag };
   } catch (error) {
