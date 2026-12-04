@@ -9,6 +9,8 @@ export interface Authored {
   authorName: string;
   authorPhotoUrl: string | null;
   anonymous?: boolean;
+  /** Since 03.12.2026: the service named the author, who gave none (`publicNameOf`). */
+  authorNameMissing?: boolean;
 }
 
 export interface ShownAuthor {
@@ -16,7 +18,15 @@ export interface ShownAuthor {
   authorName: string;
   authorPhotoUrl: string | null;
   anonymous: boolean;
+  /**
+   * Present, and true, only when `authorName` is the service's stand-in for no name; never for an anonymous
+   * list. Absent otherwise, so answers for named authors stay as they were.
+   */
+  authorNameMissing?: true;
 }
+
+/** The name-missing flag as sent: `{authorNameMissing: true}` or nothing. */
+export const nameMissingField = (missing: boolean): { authorNameMissing?: true } => (missing ? { authorNameMissing: true } : {});
 
 export function isAnonymous(list: { anonymous?: unknown }): boolean {
   return list.anonymous === true;
@@ -52,7 +62,7 @@ export function refusesAnonymity(asked: boolean | null, previous: { anonymous?: 
 /** Who a list is by, as everybody but its author is told. */
 export function shownAuthor(list: Authored): ShownAuthor {
   if (isAnonymous(list)) return { authorUid: "", authorName: "", authorPhotoUrl: null, anonymous: true };
-  return { authorUid: list.authorUid, authorName: list.authorName, authorPhotoUrl: list.authorPhotoUrl ?? null, anonymous: false };
+  return { authorUid: list.authorUid, authorName: list.authorName, authorPhotoUrl: list.authorPhotoUrl ?? null, anonymous: false, ...nameMissingField(list.authorNameMissing === true) };
 }
 
 /** Who a list is by, as its own author is told: themselves, and whether it goes out without their name. */
@@ -62,6 +72,7 @@ export function ownAuthor(list: Authored): ShownAuthor {
     authorName: list.authorName,
     authorPhotoUrl: list.authorPhotoUrl ?? null,
     anonymous: isAnonymous(list),
+    ...nameMissingField(list.authorNameMissing === true),
   };
 }
 

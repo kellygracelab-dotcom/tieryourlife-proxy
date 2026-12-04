@@ -4,6 +4,16 @@ import type { Request } from "firebase-functions/https";
 import type { Response } from "express";
 import { identityKeys, signInsOfToken } from "./banIdentities";
 
+/**
+ * The name a person's lists and rankings carry, and whether the service put it there: an account whose
+ * sign-in gives no name (or a blank one) is stored as "Anonymous", as before, with `missing` so a client
+ * can show its own word for "no name" in the reader's language, while a person who really calls
+ * themselves "Anonymous" is not renamed (Codex audit PX21, BU12, 03.12.2026).
+ */
+export function publicNameOf(identity: { name: string | null }): { name: string; missing: boolean } {
+  return { name: identity.name ?? "Anonymous", missing: identity.name === null || identity.name.trim() === "" };
+}
+
 export interface Identity {
   uid: string;
   /** True while the caller has never attached a real account. */
