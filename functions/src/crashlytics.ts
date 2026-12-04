@@ -33,6 +33,9 @@ export interface CrashDay {
 type Ask = (path: string, init?: { method?: string; body?: unknown }) => Promise<{ status: number; body: unknown }>;
 
 async function bigQuery(path: string, init: { method?: string; body?: unknown } = {}): Promise<{ status: number; body: unknown }> {
+  // An emulator never reads production's BigQuery with the machine's own credentials (QA Н1, 03.12.2026):
+  // it is answered as a project without the export, so the import notes the wait and stops.
+  if (process.env.FUNCTIONS_EMULATOR === "true") return { status: 404, body: null };
   const { access_token: token } = await applicationDefault().getAccessToken();
   const reply = await fetch(`https://bigquery.googleapis.com/bigquery/v2/projects/${PROJECT}/${path}`, {
     method: init.method ?? "GET",

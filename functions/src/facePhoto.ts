@@ -15,6 +15,7 @@ import { getStorage } from "firebase-admin/storage";
 import { isPictureId } from "./safety";
 import { storageMediaUrl } from "./publicMedia";
 import { deleteFilesOrQueue } from "./pictureDeletions";
+import { PENDING_UPDATES } from "./updateReview";
 
 export interface PhotoSlot {
   /** The upload's id: the copy is `avatars/{uid}/{pictureId}`. */
@@ -262,9 +263,11 @@ async function unshowPhoto(uid: string, old: PhotoSlot, replacement: string | nu
   const path = photoPathOf(uid, old.pictureId);
   const showing = (value: unknown) => value === old.url || pointsAt(value, bucket.name, path);
 
-  const [lists, rankings] = await Promise.all([
+  const [lists, rankings, waiting] = await Promise.all([
     db.collection("publishedLists").where("authorUid", "==", uid).get(),
     db.collection("rankings").where("uid", "==", uid).get(),
+    // A waiting Update's copy of the byline, which approving it would write back (Codex audit PX15, B12).
+    db.collection(PENDING_UPDATES).where("authorUid", "==", uid).get(),
   ]);
   // Other people's rankings of their lists keep the author's face in their snapshot.
   const listIds = lists.docs.map((doc) => doc.id);
@@ -276,6 +279,7 @@ async function unshowPhoto(uid: string, old: PhotoSlot, replacement: string | nu
   const changes = [
     ...[...lists.docs, ...rankings.docs].filter((doc) => showing(doc.get("authorPhotoUrl"))).map((doc) => ({ ref: doc.ref, field: "authorPhotoUrl" })),
     ...ofTheirLists.filter((doc) => showing(doc.get("snapshot.authorPhotoUrl"))).map((doc) => ({ ref: doc.ref, field: "snapshot.authorPhotoUrl" })),
+    ...waiting.docs.filter((doc) => showing(doc.get("list.authorPhotoUrl"))).map((doc) => ({ ref: doc.ref, field: "list.authorPhotoUrl" })),
   ];
   for (let start = 0; start < changes.length; start += BATCH_LIMIT) {
     const batch = db.batch();
