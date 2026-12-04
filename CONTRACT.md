@@ -868,6 +868,7 @@ The website and the app run their end-to-end tests against this code in the Fire
 - App Check is not asked for.
 - Vision SafeSearch passes every picture, and Vision colours find none, so sections get neutral colours.
 - The Natural Language classifier finds nothing, except in words containing `e2e-worth-a-look`, which score `sexual` 0.7 (since 29.11.2026), so a test can hold an Update for staff.
+- The nightly Crashlytics import never reads BigQuery under any emulator, demo or not: it is answered as a project without the export (`waiting_for_dataset`) (since 03.12.2026, QA Н1; before, it asked production's BigQuery with the machine's credentials).
 - Picture search answers `{items: [], hasMore: false, notices: []}` (and `rest: false` for `part=quick`).
 - `POST /lists/pictures/keep` stores a one-pixel PNG instead of fetching, and so does publishing for each picture from another site (and a face): the list points at a copy of the one-pixel PNG.
 - `tmdb` answers `{page: 1, results: [], total_pages: 0, total_results: 0}`.

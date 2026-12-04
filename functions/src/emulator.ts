@@ -52,6 +52,12 @@ export const E2E_ERASED_DURING_WRITE = "e2e-erased-during-write";
  * Д1): a document `{this}/{uid}` the e2e writes itself with the Admin SDK. Only the demo emulator reads it.
  */
 export const E2E_ERASE_DURING_WRITE_MARKS = "e2eEraseDuringWrite";
+/**
+ * A list id the e2e marks `{this}/{listId}` (with the Admin SDK) to have the list hidden, as a weighty report
+ * would, after an Update of it read the list and before the Update's write (QA Д2, 03.12.2026). Only the
+ * demo emulator reads it.
+ */
+export const E2E_HIDE_DURING_WRITE_MARKS = "e2eHideDuringWrite";
 
 /** TMDB's answer to a search that found nothing. */
 export const EMPTY_TMDB_SEARCH = { page: 1, results: [], total_pages: 0, total_results: 0 };
