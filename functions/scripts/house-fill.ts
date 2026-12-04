@@ -17,6 +17,7 @@
  *
  * Runs on application default credentials.
  */
+import { collageVersionForWrite } from "../src/collageArt";
 import { readFileSync, writeFileSync } from "node:fs";
 import { applicationDefault, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore, type Firestore } from "firebase-admin/firestore";
@@ -114,7 +115,7 @@ async function write(db: Firestore, found: Found[], execute: boolean): Promise<v
       if (!extension.ok) return `refused: ${extension.detail}`;
       const before = list.items.length;
       if (execute && extension.added.length > 0) {
-        transaction.update(ref, { ...extension.fields, updatedAt: FieldValue.serverTimestamp(), ...nextRevision(), underReview: false, reviewed: false });
+        transaction.update(ref, { ...extension.fields, collageVersion: collageVersionForWrite(doc.data()), updatedAt: FieldValue.serverTimestamp(), ...nextRevision(), underReview: false, reviewed: false });
         transaction.set(db.collection("auditLog").doc(), {
           ...auditEntry(HOUSE_FILL_UID, "owner", "list.editorial_edit", `publishedLists/${entry.id}`, { itemCount: before }, {
             title: list.title,

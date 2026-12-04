@@ -1,6 +1,6 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
-import { collageArtOf } from "./community";
+import { collageArtOf } from "./collageArt";
 import { handlePictureWarm, PICTURE_WARM_JOBS, warmPictures as askSite, type PictureWarmWork } from "./pictureWarm";
 
 /**

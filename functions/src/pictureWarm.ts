@@ -107,7 +107,7 @@ export function pictureWarmJobId(listId: string, revision: number | string): str
 }
 
 /**
- * Queues the job. Queued even with no new picture: every revision moves the collage's address, and the
+ * Queues the job. Queued even with no new file: a new order or crop can change the collage address, and the
  * trigger asks for it when the list shows one. A revision queued before (waiting, running or done in the
  * last [WARM_RECEIPT_DAYS] days) is not queued again: one log line says so. Nothing in the emulator; a
  * queue that cannot be written is logged.

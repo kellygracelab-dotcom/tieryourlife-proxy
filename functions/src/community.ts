@@ -1,3 +1,6 @@
+import { collageArtOf, collageVersionForWrite } from "./collageArt";
+import { selectedByteFields } from "./collageRefresh";
+export { collageArtOf, previewFocusOf, webPicture } from "./collageArt";
 import { defineString } from "firebase-functions/params";
 import { askCommonsFully, attributionsByPicture, attributionsOf, catalogueCopyTools, commonsFilesOf, commonsKnownBefore, copiesWanted, copyCataloguePictures, coverCopiesWanted, firstWithoutPage, keepCopiesForLater, withCatalogueCopies, type CardPicture } from "./cataloguePictures";
 import { copySwitches } from "./pictureCopies";
@@ -621,43 +624,11 @@ function refuse(response: Response, decision: Exclude<PublishDecision, { ok: tru
   }
 }
 
-/** Where the website draws a list's collage as one picture (Web's `/img/collage`, 23.11.2026). */
-const COLLAGE_BASE = "https://tieryourlife.com/img/collage/";
-
-/** Old lists keep the word "null" as their cover; only a web address goes out as a picture. */
-export function webPicture(value: unknown): string | null {
-  return typeof value === "string" && value.startsWith("https://") ? value : null;
-}
-
-/**
- * Each collage picture's focus, beside [previews] one for one: the
- * `pictureFocus` of the first card showing that picture, or null for none
- * (second round of cover focus, 15.11.2026). Left out when no picture has
- * one, so a feed card reads as it did.
- */
-export function previewFocusOf(previews: readonly string[], items: readonly unknown[] | undefined): { previewFocus?: (CoverFocus | null)[] } {
-  const focusOf = new Map<string, CoverFocus>();
-  for (const raw of items ?? []) {
-    const card = raw as { imageUrl?: unknown; pictureFocus?: unknown } | null;
-    if (!card || typeof card.imageUrl !== "string" || !card.pictureFocus || focusOf.has(card.imageUrl)) continue;
-    const focus = readFocus(card.pictureFocus);
-    if (focus !== null && focus !== "invalid") focusOf.set(card.imageUrl, focus);
-  }
-  const previewFocus = previews.map((url) => focusOf.get(url) ?? null);
-  return previewFocus.some((one) => one !== null) ? { previewFocus } : {};
-}
-
-/** Feed and warm-up use the same stored URLs and normalized crops as Web's 1× collagePath. */
-export function collageArtOf(id: string, data: { coverImageUrl?: unknown; previewImages?: unknown; items?: unknown }) {
-  const coverImageUrl = webPicture(data.coverImageUrl);
-  const previewImages: string[] = (Array.isArray(data.previewImages) ? data.previewImages : [])
-    .filter((url): url is string => webPicture(url) !== null);
-  const focus = previewFocusOf(previewImages, Array.isArray(data.items) ? data.items : undefined);
-  const art = { coverImageUrl, previewImages, ...focus };
-  if (coverImageUrl !== null || previewImages.length < 2) return { ...art, collageUrl: undefined };
-  const pictures = previewImages.map((url, index) => ({ url, focus: focus.previewFocus?.[index] ?? null }));
-  const version = createHash("sha256").update(JSON.stringify({ look: 1, pictures })).digest("hex").slice(0, 32);
-  return { ...art, collageUrl: `${COLLAGE_BASE}${encodeURIComponent(id)}.webp?v=${version}` };
+/** Replace the bounded map of visible file tags as a whole while retaining the normal nested merge on other fields. */
+function mergePublished(transaction: FirebaseFirestore.Transaction, ref: FirebaseFirestore.DocumentReference, write: Record<string, unknown>): void {
+  const { collageBytes, ...fields } = write;
+  transaction.set(ref, fields, { merge: true });
+  if (collageBytes !== undefined) transaction.update(ref, { collageBytes });
 }
 
 /** A list as one reader is told it, with that reader's ownership and follow state. */
@@ -3781,6 +3752,8 @@ async function publish(
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
       const fields = {
         ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
+        collageVersion: collageVersionForWrite(current),
+        ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
         sentKey,
         // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
@@ -3876,7 +3849,7 @@ async function publish(
         // Named fields are written whole, so a translation dropped here does not survive in a merge.
         transaction.set(collection.doc(existingId), write, { mergeFields: Object.keys(write) });
       } else if (existingId) {
-        transaction.set(collection.doc(existingId), write, { merge: true });
+        mergePublished(transaction, collection.doc(existingId), write);
       } else {
         // Only on a new list: republishing merges, and a count written here would
         // reset it. Taking is about the list, not the snapshot.
@@ -6587,6 +6560,8 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
       askedSection === null ? Promise.resolve(undefined) : transaction.get(db.collection(SECTIONS).doc(askedSection)).then((doc) => (doc.exists ? doc.data() : null)),
     ]);
     const write = approvalWrite(current as unknown as Record<string, unknown>, pending, placeGoneSince(topicNow, sectionNow));
+    delete write.collageBytes;
+    Object.assign(write, { collageVersion: collageVersionForWrite(current) }, await selectedByteFields(current, write));
     // The topics' counts follow the list now; a topic removed meanwhile has no count to move.
     const topicBefore = current.topicId ?? null;
     const topicAfter = typeof write.topicId === "string" ? write.topicId : null;
@@ -6595,7 +6570,7 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
     topics.forEach((topic, at) => {
       if (topic.exists) transaction.update(topic.ref, { listCount: FieldValue.increment(moves[at]![1]) });
     });
-    transaction.set(listRef, write, { merge: true });
+    mergePublished(transaction, listRef, write);
     transaction.delete(pendingRef);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_approve", `${PUBLISHED}/${listId}`, { revision: revisionOf(current) }, { revision: write.revision as number }));
     return { kind: "done", current, pending, revision: write.revision as number };
