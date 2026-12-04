@@ -3,7 +3,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { discardCopiesIn, discardPublishedOrQueue, isPhotoCopiedFrom, withoutPhotosFrom } from "./publishedPictures";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
-import { nextRevision } from "./listRevision";
+import { keptContentRevision, nextRevision } from "./listRevision";
 import { LIKE_QUOTA, RANKING_LIKES, rankingFolderOf } from "./rankingLikes";
 import { discardRankingFolder, discardRankingsOf, removeLikesWhere } from "./rankingRemains";
 import { proposalAfterErasure, type SectionStatus } from "./sections";
@@ -217,7 +217,7 @@ async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
         }, folderId, listId);
         if (without === null) return;
         transaction.update(copy.ref, holder.items === "items"
-          ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, ...nextRevision() }
+          ? { items: without.items, coverImageUrl: without.coverImageUrl, previewImages: without.previewImages, ...nextRevision(), ...keptContentRevision(fresh.data()) }
           : { addedCards: without.items });
       });
       deleted.push(...(await discardCopiesIn([folderId], listId, getStorage().bucket(), isPhotoCopiedFrom, "erased")));

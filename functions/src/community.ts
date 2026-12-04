@@ -274,7 +274,7 @@ import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { countSubjectReports, fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
@@ -2825,7 +2825,7 @@ async function rewriteWhere(
   change: Record<string, unknown>,
 ): Promise<void> {
   // A list's section or topic is what it shows too: an editor's older copy must not put it back.
-  const write = collection === PUBLISHED ? { ...change, ...nextRevision() } : change;
+  const write = collection === PUBLISHED ? { ...change, ...nextRevision(), ...contentWritten() } : change;
   await inPages(collection, field, value, [], WRITES_PER_BATCH, (batch, doc) => {
     batch.update(doc.ref, write);
   });
@@ -3780,7 +3780,7 @@ async function publish(
         ...(current?.underReview === true ? { underReview: true } : {}),
       };
       // A new Update of the author's ends the wait of the one before and any refusal's mark.
-      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
+      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete(), ...contentWritten() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
       // Held, the Update is kept apart and the list is left as it is but for the mark its author sees.
       const pendingWrite = holdThis && existingId ? (() => {
         const { list: waiting, cleared } = pendingFieldsOf(document);
@@ -4025,8 +4025,9 @@ const HOUSE_PICTURE_RETRY_MS = 60_000;
 const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist"]);
 
 /** Whether [stored] is the revision that this very Update ([sentKey], read at [baseRevision]) wrote. */
-function sameUpdateAgain(stored: { revision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
-  return baseRevision !== null && stored.sentKey === sentKey && revisionOf(stored) === baseRevision + 1;
+function sameUpdateAgain(stored: { revision?: unknown; contentRevision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
+  // The content's revision: pictures copied after the first sending do not make it another Update.
+  return baseRevision !== null && stored.sentKey === sentKey && contentRevisionOf(stored) === baseRevision + 1;
 }
 
 /**
@@ -5842,7 +5843,7 @@ async function moveList(response: Response, identity: Identity, listId: string, 
       { category: stored.category, topicId: from },
       { category: update.category, topicId: update.topicId },
     );
-    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1 });
+    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...contentWritten() });
     const change = changedFields(stored as unknown as Record<string, unknown>, update);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.move", `${PUBLISHED}/${listId}`, change.before, change.after));
     if (from !== null && from !== update.topicId) {
@@ -6760,6 +6761,7 @@ async function putTranslations(response: Response, identity: Identity, id: strin
       translations: decision.translations,
       updatedAt: FieldValue.serverTimestamp(),
       revision: revisionOf(doc.data()) + 1,
+      ...contentWritten(),
       ...searchAfterTranslations(list.title, titleNames(list.title, decision.translations)),
     });
     const counts = Object.fromEntries(Object.entries(decision.translations).map(([locale, entries]) => [locale, Object.keys(entries).length]));
