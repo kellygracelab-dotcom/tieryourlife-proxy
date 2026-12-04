@@ -161,7 +161,10 @@ export const WEB_WHEN_FEWER_THAN = 6;
  */
 export const WEB_WHEN_EMPTY = 5;
 export const WEB_DAILY_PER_USER = 30;
-/** About fifty dollars of web searches; past it the web drops out for everyone until the month turns. */
+/**
+ * About fifty dollars of web searches; past it the web drops out for everyone until the month turns. The
+ * owner may set another in `config/spendReserve.webSearchPerMonth` (`spendReserve.ts`, PX26).
+ */
 export const WEB_MONTHLY_CEILING = 50_000;
 
 export type WebDecision = "ask" | "skip" | "dailyLimit" | "off";
@@ -180,10 +183,12 @@ export function decideWeb(input: {
   nowMs: number;
   usedToday: number;
   usedThisMonth: number;
+  /** The month's reserve the owner chose; [WEB_MONTHLY_CEILING] when none. */
+  monthlyCeiling?: number;
 }): WebDecision {
   const wanted = input.forced || input.empty === true || (input.scope === "all" && input.goodMatches < WEB_WHEN_FEWER_THAN);
   if (!wanted) return "skip";
-  if (!input.configured || input.offUntilMs > input.nowMs || input.usedThisMonth >= WEB_MONTHLY_CEILING) return "off";
+  if (!input.configured || input.offUntilMs > input.nowMs || input.usedThisMonth >= (input.monthlyCeiling ?? WEB_MONTHLY_CEILING)) return "off";
   if (input.usedToday >= WEB_DAILY_PER_USER) return "dailyLimit";
   return "ask";
 }

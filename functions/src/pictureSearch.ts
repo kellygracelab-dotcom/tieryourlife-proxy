@@ -13,6 +13,7 @@
  * picture from the web into the person's own folder, for a browser that
  * cannot read another site's bytes.
  */
+import { spendReserve } from "./spendReserve";
 import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -1226,10 +1227,11 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
   const now = Date.now();
   const today = dayKey(now);
   const month = today.slice(0, 7);
-  const [switchDoc, mine, monthDoc] = await Promise.all([
+  const [switchDoc, mine, monthDoc, reserve] = await Promise.all([
     db.doc(WEB_SWITCH).get(),
     db.doc(`${WEB_USAGE}/${today}/users/${input.uid}`).get(),
     db.doc(`${WEB_USAGE}/${month}`).get(),
+    spendReserve(now),
   ]);
   const decision = decideWeb({
     scope: input.scope,
@@ -1241,6 +1243,7 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
     nowMs: now,
     usedToday: mine.get("count") ?? 0,
     usedThisMonth: monthDoc.get("count") ?? 0,
+    monthlyCeiling: reserve.webSearchPerMonth,
   });
   if (decision === "skip") return {};
   // Off because nobody set it up is nothing a person can do anything about, and nothing to tell them.

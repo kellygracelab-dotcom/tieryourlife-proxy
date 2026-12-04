@@ -10,6 +10,7 @@ import { storageMediaUrl } from "./publicMedia";
 import { addressOf, privatePath } from "./publishedPictures";
 import type { WeightedColour } from "./sectionColours";
 import { isDemoEmulator } from "./emulator";
+import { noteVisionLooks } from "./spendReserve";
 
 export function proposalPath(sectionId: string, pictureId: string): string {
   return `proposals/${sectionId}/${pictureId}`;
@@ -159,6 +160,8 @@ export async function realPictureColours(image: Buffer): Promise<WeightedColour[
   const [response] = await client.batchAnnotateImages({
     requests: [{ image: { content: image }, features: [{ type: "IMAGE_PROPERTIES" }] }],
   });
+  // Counted for the project's reserve (PX26) like every Vision look; counting never fails it.
+  await noteVisionLooks(1);
   const colours = response.responses?.[0]?.imagePropertiesAnnotation?.dominantColors?.colors ?? [];
   return colours.map((one) => ({
     r: Math.round(Number(one.color?.red ?? 0)),
