@@ -6,10 +6,11 @@
  */
 import { getStorage } from "firebase-admin/storage";
 import { storageMediaUrl } from "./publicMedia";
+import { outsideName } from "./pictureAttribution";
 import { isAnimated } from "./pictureBytes";
 import { chargeVision } from "./visionBudget";
 import { noteVisionLooks } from "./spendReserve";
-import { decideSafe, edgeMetaFor, onTheEdge, readEdgeMeta, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
+import { decideSafe, EDGE_META, edgeMetaFor, onTheEdge, readEdgeMeta, type Likelihood, type SafeSearchVerdict, type SafetyDecision, type SafetyRefusal } from "./safety";
 import { isDemoEmulator, SAFE_VERDICT } from "./emulator";
 import { deleteFilesOrQueue, deletePrefixesOrQueue } from "./pictureDeletions";
 import type { WebCdnPurge } from "./webCdnPurge";
@@ -372,6 +373,36 @@ interface PictureAddresses {
 
 const COPYING_AT_ONCE = 20;
 
+/** Only this snapshot's copies in the current bucket can be reused. Older adoptions start with "catalogue-". */
+function committedCatalogueFiles(listId: string, bucket: string, list: PictureAddresses): Map<string, string> {
+  const folder = publishedPath(listId, "");
+  const prefix = addressOf(bucket, folder).split("?")[0];
+  const files = new Map<string, string>();
+  for (const url of [...list.items.map((item) => item.imageUrl), list.coverImageUrl, ...list.previewImages]) {
+    if (!url) continue;
+    const address = storageMediaUrl(url);
+    if (!address.startsWith(prefix)) continue;
+    const name = address.slice(prefix.length).split(/[?#]/)[0];
+    const match = /^(?:catalogue-)?(w-[0-9a-f]{32})(?:_p_[a-f0-9-]{36})?$/.exec(name);
+    if (match) files.set(publishedPath("catalogue", match[1]), folder + name);
+  }
+  return files;
+}
+
+/** Shared posters can be refreshed in place. A matching name alone proves neither the bytes nor their provenance. */
+async function sameCataloguePicture(bucket: ReturnType<ReturnType<typeof getStorage>["bucket"]>, source: string, candidate: string): Promise<boolean> {
+  try {
+    const fields = { fields: "md5Hash,metadata" };
+    const [[from], [to]] = await Promise.all([bucket.file(source).getMetadata(fields), bucket.file(candidate).getMetadata(fields)]);
+    const original = from.metadata?.originalUrl;
+    return typeof original === "string" && source === publishedPath("catalogue", outsideName(original)) &&
+      original === to.metadata?.originalUrl && Boolean(from.md5Hash) && from.md5Hash === to.md5Hash &&
+      from.metadata?.[EDGE_META] === to.metadata?.[EDGE_META];
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Copies every picture the list shows from another list's folder into its own
  * and points at the copy. One whose original is already gone is left out.
@@ -379,7 +410,7 @@ const COPYING_AT_ONCE = 20;
 export async function adoptForeignCopies<T extends PictureAddresses>(
   listId: string,
   list: T,
-  { nameSuffix = "", onSaved = () => undefined }: { nameSuffix?: string; onSaved?: (path: string) => void } = {},
+  { nameSuffix = "", onSaved = () => undefined, previous }: { nameSuffix?: string; onSaved?: (path: string) => void; previous?: PictureAddresses | null } = {},
 ): Promise<{ list: T; picturesFrom: string[] }> {
   const urls = [...list.items.map((item) => item.imageUrl), list.coverImageUrl, ...list.previewImages];
   const wanted = new Map<string, { from: string; to: string; list: string }>();
@@ -391,11 +422,17 @@ export async function adoptForeignCopies<T extends PictureAddresses>(
 
   const bucket = getStorage().bucket();
   const moved = new Map<string, string | null>();
+  const committed = previous ? committedCatalogueFiles(listId, bucket.name, previous) : new Map<string, string>();
   const pending = [...wanted.entries()];
   for (let at = 0; at < pending.length; at += COPYING_AT_ONCE) {
     await Promise.all(
       pending.slice(at, at + COPYING_AT_ONCE).map(async ([url, copy]) => {
         try {
+          const candidate = committed.get(copy.from);
+          if (candidate && storageMediaUrl(url) === addressOf(bucket.name, copy.from) && await sameCataloguePicture(bucket, copy.from, candidate)) {
+            moved.set(url, addressOf(bucket.name, candidate));
+            return;
+          }
           await bucket.file(copy.from).copy(bucket.file(copy.to));
           onSaved(copy.to);
           moved.set(url, addressOf(bucket.name, copy.to));
