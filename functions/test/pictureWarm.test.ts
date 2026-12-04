@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { DocumentReference } from "firebase-admin/firestore";
-import { handlePictureWarm, pictureWarmJobId, queuePictureWarm, WARM_AT_ONCE, WARM_MOST, WARM_USER_AGENT, warmAddresses, warmJobBetween, warmPathsOf, warmPictures, type WarmOutcome } from "../src/pictureWarm";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { Timestamp, type DocumentReference } from "firebase-admin/firestore";
+import { install, type Fakes } from "./fakeFirebase";
+import { handlePictureWarm, PICTURE_WARM_JOBS, pictureWarmJobId, queuePictureWarm, sweepWarmReceipts, WARM_AT_ONCE, WARM_MOST, WARM_RECEIPT_DAYS, WARM_USER_AGENT, warmAddresses, warmJobBetween, warmPathsOf, warmPictures, type PictureWarmWork, type WarmOutcome } from "../src/pictureWarm";
 
 const storage = (path: string) => `https://firebasestorage.googleapis.com/v0/b/tieryourlife.firebasestorage.app/o/${encodeURIComponent(path)}?alt=media`;
 const COLLAGE = "https://tieryourlife.com/img/collage/L.webp?v=123";
@@ -97,10 +98,17 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     }
   });
 
+  let fakes: Fakes;
+  beforeEach(() => {
+    fakes = install();
+  });
+  afterEach(() => fakes.restore());
+
   function job(data: Record<string, unknown>) {
-    const state = { deleted: false };
-    const ref = { get: async () => ({ data: () => data }), delete: async () => void (state.deleted = true) } as unknown as DocumentReference;
-    return { ref, state };
+    const path = `${PICTURE_WARM_JOBS}/${String(data.listId)}_${String(data.revision)}`;
+    fakes.db.seed(path, data);
+    const ref = fakes.db.collection(PICTURE_WARM_JOBS).doc(path.split("/")[1]) as unknown as DocumentReference;
+    return { ref, stored: () => fakes.db.get(path) };
   }
 
   async function logged(run: () => Promise<void>): Promise<string[]> {
@@ -115,28 +123,29 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     return lines;
   }
 
-  it("does the job with the collage the list names now, logs one line and deletes it", async () => {
-    const { ref, state } = job({ listId: "L", revision: 2, cards: ["published/L/a", 7], previews: ["published/L/b"] });
+  it("does the job with the collage the list names now, logs one line and keeps it as the receipt", async () => {
+    const { ref, stored } = job({ listId: "L", revision: 2, cards: ["published/L/a", 7], previews: ["published/L/b"] });
     const warmed: string[][] = [];
     const lines = await logged(() => handlePictureWarm(ref, {
       collageOf: async (listId) => (listId === "L" ? COLLAGE : null),
       warm: async (addresses): Promise<WarmOutcome> => (warmed.push([...addresses]), { asked: 3, ok: 3, failed: 0, failures: [] }),
     }));
     assert.deepEqual(warmed, [[COLLAGE, `${COLLAGE}&s=2`, "https://tieryourlife.com/img/400/published/L/b?v=3", "https://tieryourlife.com/img/200/published/L/a?v=3", "https://tieryourlife.com/img/800/published/L/a?v=3", "https://tieryourlife.com/img/1200/published/L/a?v=3"]]);
-    assert.ok(state.deleted);
     assert.equal(lines.length, 1);
+    assert.deepEqual({ ...stored(), startedAt: undefined, doneAt: undefined }, { listId: "L", revision: 2, cards: ["published/L/a", 7], previews: ["published/L/b"], startedAt: undefined, doneAt: undefined, asked: 3, ok: 3, failed: 0 });
+    assert.ok(stored()?.startedAt instanceof Timestamp && stored()?.doneAt instanceof Timestamp);
     assert.match(lines[0], /^Picture warm-up \{"listId":"L","revision":2,"collage":true,"asked":3,"ok":3,"failed":0,"failures":\[\],"ms":\d+\}$/);
   });
 
   it("goes on without the collage when it cannot be read, and asks nothing when there is nothing", async () => {
-    const { ref, state } = job({ listId: "L", revision: 3, cards: [], previews: [] });
+    const { ref, stored } = job({ listId: "L", revision: 3, cards: [], previews: [] });
     let warmed = 0;
     const lines = await logged(() => handlePictureWarm(ref, {
       collageOf: async () => { throw new Error("firestore said no"); },
       warm: async () => (warmed++, { asked: 0, ok: 0, failed: 0, failures: [] }),
     }));
     assert.equal(warmed, 0);
-    assert.ok(state.deleted);
+    assert.equal(stored()?.asked, 0);
     assert.match(lines[0], /"collage":false,"asked":0/);
   });
 });
@@ -151,5 +160,84 @@ describe("a copy made after the publication (28.11.2026)", () => {
   it("asks for nothing when nothing new is shown", () => {
     const same = { items: [{ imageUrl: storage("published/L/a") }], previewImages: [storage("published/L/a")] };
     assert.deepEqual(warmJobBetween("L", "backfill-1", same, same), { listId: "L", revision: "backfill-1", cards: [], previews: [] });
+  });
+});
+
+describe("each revision warmed once (Codex audit PX22, 03.12.2026)", () => {
+  let fakes: Fakes;
+  beforeEach(() => {
+    fakes = install();
+  });
+  afterEach(() => fakes.restore());
+
+  const NOW = Date.UTC(2026, 11, 3, 12);
+  const DAY = 86_400_000;
+  const JOB = { listId: "L", revision: 4, cards: ["published/L/a"], previews: [] };
+
+  async function logged(run: () => Promise<void>): Promise<string[]> {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => void lines.push(line);
+    try {
+      await run();
+    } finally {
+      console.log = log;
+    }
+    return lines;
+  }
+
+  function counting(): PictureWarmWork & { asked: string[][] } {
+    const asked: string[][] = [];
+    return {
+      asked,
+      collageOf: async () => null,
+      warm: async (addresses) => (asked.push([...addresses]), { asked: addresses.length, ok: addresses.length, failed: 0, failures: [] }),
+    };
+  }
+
+  const jobRef = () => fakes.db.collection(PICTURE_WARM_JOBS).doc(pictureWarmJobId("L", 4)) as unknown as DocumentReference;
+
+  it("queues a revision once: queued again, waiting or done, it is left as it is with one line", async () => {
+    await queuePictureWarm(JOB, false);
+    const lines = await logged(() => queuePictureWarm({ ...JOB, cards: ["published/L/other"] }, false));
+    assert.deepEqual(fakes.db.get("pictureWarmJobs/L_4")?.cards, ["published/L/a"]);
+    assert.deepEqual(lines, ['Picture warm-up already queued {"listId":"L","revision":4}']);
+
+    const work = counting();
+    await logged(() => handlePictureWarm(jobRef(), work, NOW));
+    const again = await logged(() => queuePictureWarm(JOB, false));
+    assert.equal(again.length, 1);
+    assert.equal(fakes.db.get("pictureWarmJobs/L_4")?.asked, 3);
+    // Nothing new was created for the trigger to run again.
+    assert.equal(fakes.db.log.filter((line) => line === "create pictureWarmJobs/L_4").length, 1);
+  });
+
+  it("asks the site once when the same event comes twice, even at the same time", async () => {
+    await queuePictureWarm(JOB, false);
+    const work = counting();
+    const lines = await logged(async () => {
+      await Promise.all([handlePictureWarm(jobRef(), work, NOW), handlePictureWarm(jobRef(), work, NOW)]);
+      await handlePictureWarm(jobRef(), work, NOW + 60_000);
+    });
+    assert.equal(work.asked.length, 1);
+    assert.equal(lines.filter((line) => line.startsWith("Picture warm-up skipped")).length, 2);
+    assert.ok(lines.includes('Picture warm-up skipped {"job":"L_4","reason":"taken"}'));
+  });
+
+  it("does nothing for a job that is gone", async () => {
+    const work = counting();
+    const lines = await logged(() => handlePictureWarm(jobRef(), work, NOW));
+    assert.equal(work.asked.length, 0);
+    assert.deepEqual(lines, ['Picture warm-up skipped {"job":"L_4","reason":"gone"}']);
+    assert.equal(fakes.db.get("pictureWarmJobs/L_4"), undefined);
+  });
+
+  it("keeps a receipt for its days, then the nightly sweep removes it, done or not", async () => {
+    const at = (ms: number) => Timestamp.fromMillis(ms);
+    fakes.db.seed("pictureWarmJobs/A_1", { listId: "A", queuedAt: at(NOW - DAY), doneAt: at(NOW - DAY) });
+    fakes.db.seed("pictureWarmJobs/B_1", { listId: "B", queuedAt: at(NOW - WARM_RECEIPT_DAYS * DAY - 1), doneAt: at(NOW - 3 * DAY) });
+    fakes.db.seed("pictureWarmJobs/C_1", { listId: "C", queuedAt: at(NOW - 10 * DAY), startedAt: at(NOW - 10 * DAY) });
+    assert.equal(await sweepWarmReceipts(NOW), 2);
+    assert.deepEqual([...fakes.db.docs.keys()].sort(), ["pictureWarmJobs/A_1"]);
   });
 });
