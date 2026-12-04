@@ -13,6 +13,8 @@ import { getStorage } from "firebase-admin/storage";
 import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
 import { decideStore, MAX_BOARD_BYTES, MAX_PLAY_HISTORY } from "../src/sync";
 import { rewritePictures } from "../src/pictureCopyUpkeep";
+import { outsideName } from "../src/pictureAttribution";
+import { addressOf } from "../src/publishedPictures";
 import { FUNCTIONS, PROJECT, assertEmulatorsOnly, call, identity, passwordAccount, ownerToken, seed } from "./seed-e2e";
 
 const TIER = { label: "S", colorLight: "#FF7F7F", colorDark: "#7F3F3F" };
@@ -903,6 +905,48 @@ describe("the proxy under the demo emulators", () => {
     const again = await call(author, "POST", `/lists/${id}`, { ...body, title: "Hidden smoke list, again" });
     assert.equal(again.status, 200, JSON.stringify(again.body));
     assert.equal((await lists.doc(id).get()).get("underReview"), true);
+  });
+
+  it("keeps the committed shared catalogue posters on a layout Update and copies just the added or refreshed poster", async () => {
+    const author = await newAuthor("shared-posters");
+    const bucket = getStorage(initializeApp({ projectId: PROJECT, storageBucket: `${PROJECT}.appspot.com` }, "shared-posters")).bucket();
+    const posters = ["a", "b", "c"].map((name) => {
+      const original = `https://image.tmdb.org/t/p/w500/shared-update-${name}.jpg`;
+      const file = bucket.file(`published/catalogue/${outsideName(original)}`);
+      const metadata = { contentType: "image/png", metadata: { originalUrl: original, source: "tmdb" } };
+      return { file, metadata, card: { title: name, imageUrl: addressOf(bucket.name, file.name), attribution: { originalUrl: original }, tierIndex: 0 } };
+    });
+    await Promise.all(posters.map(({ file, metadata }) => file.save(STUB_PICTURE, { metadata, resumable: false })));
+    const [a, b, c] = posters.map((poster) => poster.card);
+    const body = { title: "Shared posters", category: "film_tv", tiers: [TIER], items: [a, b], coverImageUrl: a.imageUrl };
+    const first = await call(author, "POST", "/lists", body);
+    assert.equal(first.status, 201);
+    const path = `/lists/${first.body.id}`;
+    const snapshot = async () => (await call(author, "GET", path)).body.items as { title: string; imageUrl: string }[];
+    const files = async () => (await bucket.getFiles({ prefix: `published/${first.body.id}/catalogue-w-` }))[0].length;
+    const before = await snapshot();
+    const layout = await call(author, "POST", path, { ...body, items: [b, a], baseRevision: first.body.revision });
+    assert.equal(layout.status, 200);
+    assert.deepEqual((await snapshot()).map((item) => item.imageUrl), [before[1].imageUrl, before[0].imageUrl]);
+    assert.equal(await files(), 2);
+    const more = { ...body, items: [b, a, c], baseRevision: layout.body.revision };
+    const other = await newAuthor("another-poster-reader");
+    const forbidden = await call(other, "POST", path, more);
+    assert.deepEqual([forbidden.status, forbidden.body.code], [403, "NOT_YOURS"]);
+    const added = await call(author, "POST", path, more);
+    assert.equal(added.status, 200);
+    assert.equal(await files(), 3);
+    const stale = await call(author, "POST", path, { ...body, baseRevision: first.body.revision });
+    assert.equal(stale.status, 409);
+    const previous = await snapshot();
+    await posters[0].file.save(Buffer.concat([STUB_PICTURE, Buffer.from("refreshed")]), { metadata: posters[0].metadata, resumable: false });
+    const refreshed = await call(author, "POST", path, { ...more, title: "Refreshed poster", baseRevision: added.body.revision });
+    assert.equal(refreshed.status, 200);
+    const current = await snapshot();
+    assert.equal(current[0].imageUrl, previous[0].imageUrl);
+    assert.notEqual(current[1].imageUrl, previous[1].imageUrl);
+    assert.equal(current[2].imageUrl, previous[2].imageUrl);
+    assert.equal(await files(), 4);
   });
 
   it("takes the author's next Update after a late catalogue copy moved the list's revision, from the site's and the app's copy (Web, 04.12.2026)", async () => {

@@ -3630,7 +3630,10 @@ async function publish(
     const addresses = new Map(
       outcomes.filter((one) => one.ok).map((one) => [one.id, (one as { address: string }).address]),
     );
-    const adopted = await adoptForeignCopies(target, settle(decision.draft, addresses), copies);
+    const beforeAdoption = saved.length;
+    const adoptionStart = Date.now();
+    const adopted = await adoptForeignCopies(target, settle(decision.draft, addresses), { ...copies, previous: previousPictures });
+    const adoption = { adoptionMs: Date.now() - adoptionStart, adoptedCopies: saved.length - beforeAdoption };
     const list = withCatalogueCopies(withCopies(adopted.list, outside.copies), catalogue.copies);
     // A copy of a copy holds the original's pictures too, and goes with them.
     const ownNames = publishedNamesIn(target, [
@@ -3927,7 +3930,7 @@ async function publish(
       answerRepeat(response, earlier);
       return null;
     }
-    return { document, topicId, addresses, revision, holdThis };
+    return { document, topicId, addresses, revision, holdThis, adoption };
   });
   if (stored === null) return;
   clock.mark("written");
@@ -3944,7 +3947,7 @@ async function publish(
       replaced: pendingBefore,
       shown: [...document.items.map((item) => item.imageUrl), document.coverImageUrl, ...document.previewImages],
       publishHold: held ? () => noteHeld(existingId, document.title, identity, document.anonymous, hold.get("listTitle") as string | undefined) : null,
-      stages: () => clock.stages(),
+      stages: () => ({ ...clock.stages(), ...stored.adoption }),
     });
   }
   // Catalogue pictures that had no time to be copied (a slow catalogue) are copied within the quarter of an hour.
@@ -4008,7 +4011,7 @@ async function publish(
   if (failed) throw failed.reason;
   clock.mark("after");
   // One line per publication, no names: where its time went.
-  console.log(`Publish timing ${JSON.stringify({ kind: existingId ? "update" : "new", own: picturesWanted(decision.draft).length, outside: outsideUrls.length, catalogue: catalogueUrls.length, ...clock.stages() })}`);
+  console.log(`Publish timing ${JSON.stringify({ kind: existingId ? "update" : "new", own: picturesWanted(decision.draft).length, outside: outsideUrls.length, catalogue: catalogueUrls.length, ...clock.stages(), ...stored.adoption })}`);
   if (existingId) {
     response.status(200).json({ id: existingId, topicId, underReview: document.underReview, revision, ...dropped, ...(previous !== null && awaitsApproval(previous) ? { awaitingApproval: true } : {}) });
     return;
