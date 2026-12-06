@@ -455,6 +455,79 @@ describe("stage 2: the item the name means, first", () => {
   const value = (id: string) => ({ mainsnak: { snaktype: "value", datavalue: { value: { id } } } });
   const text = (value: string) => ({ mainsnak: { snaktype: "value", datavalue: { value } } });
 
+  it("keeps Food pictures scoped through quick, full, page two, batch and an explicit wider search", async () => {
+    process.env.SERPER_API_KEY = "test-key";
+    const entry = (name: string, property: string, parent: string, file: string, image = "P18") => ({
+      labels: { en: { value: name } },
+      // A keyword in a film or game's description cannot make it food.
+      descriptions: { en: { value: "French dish" } },
+      claims: { [property]: [value(parent)], [image]: [text(file)] },
+    });
+    const entities = {
+      Q170035: entry("Ratatouille", "P31", "Q202866", "Movie poster.jpg"),
+      Q2545624: entry("Ratatouille", "P31", "Q7889", "Game cover.jpg"),
+      Q183095: {
+        ...entry("ratatouille", "P279", "Q746549", "Dish.jpg"),
+        // Its actual mixed classification: a recipe (also a written work), a stew and a dish.
+        claims: { P31: [value("Q219239")], P279: [value("Q2920963"), value("Q746549")], P18: [text("Dish.jpg")] },
+      },
+      Q1: entry("Ratatouille juice", "P31", "Q40050", "Drink.jpg"),
+      Q2: entry("Ratatouille mix", "P279", "Q2095", "Ingredient.jpg"),
+      Q3: entry("Ratatouille label", "P31", "Q2095", "Logo.png", "P154"),
+    };
+    const plain = globalThis.fetch;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const params = url.searchParams;
+      if (url.host === "www.wikidata.org") {
+        asked.push(url);
+        if (params.get("action") === "wbgetentities") return Response.json({ entities });
+        const first = params.get("search") === "Ratatouille" && !params.has("continue");
+        const next = params.get("search") === "Ratatouille" && params.get("continue") === "20";
+        const ids = first ? ["Q170035", "Q2545624", "Q183095", "Q3"] : next ? ["Q2545624", "Q1", "Q2"] : ["Q170035"];
+        return Response.json({ search: ids.map((id) => ({ id })), ...(first ? { "search-continue": 20 } : {}) });
+      }
+      if (url.host === "commons.wikimedia.org") {
+        asked.push(url);
+        const pages = (params.get("titles") ?? "").split("|").map((title) => ({
+          title, imageinfo: [{ width: 1200, height: 900, extmetadata: { Artist: { value: "Author" }, LicenseShortName: { value: "CC BY-SA 4.0" } } }],
+        }));
+        return Response.json({ query: { pages } });
+      }
+      return plain(input, init);
+    });
+
+    const food = { q: "Ratatouille", scope: "food", section: "games" };
+    const firstPageRequests: Record<string, string>[] = [{ part: "quick" }, {}, { web: "1" }];
+    for (const extra of firstPageRequests) {
+      const reply = await get({ ...food, ...extra });
+      assert.equal(reply.status, 200);
+      assert.deepEqual(items(reply).map((hit) => [hit.id, hit.kind]), [["wikidata:Q183095", "thing"]]);
+      assert.equal(reply.body.hasMore, true);
+    }
+    const more = await get({ ...food, page: "2" });
+    assert.deepEqual(items(more).map((hit) => hit.id), ["wikidata:Q1", "wikidata:Q2"]);
+    assert.equal(more.body.hasMore, false);
+    const emptyRequests: Record<string, string>[] = [{ part: "quick" }, { web: "1" }, { page: "2" }];
+    for (const extra of emptyRequests) {
+      const reply = await get({ q: "The Lion King", scope: "food", ...extra });
+      assert.equal(reply.status, 200);
+      assert.deepEqual(items(reply), []);
+      assert.equal(reply.body.hasMore, false);
+    }
+    const batch = await post(["batch"], { scope: "food", names: ["Ratatouille", "The Lion King"] });
+    const results = batch.body.results as { status: string; item?: Hit }[];
+    assert.equal(results[0]?.item?.id, "wikidata:Q183095");
+    assert.equal(results[1]?.status, "none");
+    assert.ok(asked.every((url) => ["www.wikidata.org", "commons.wikimedia.org", "en.wikipedia.org"].includes(url.host)));
+    assert.ok(asked.filter((url) => url.host === "commons.wikimedia.org").every((url) => !/Movie|Game|Logo/.test(url.searchParams.get("titles") ?? "")));
+
+    const all = await get({ q: "The Lion King", scope: "all", section: "food", web: "1" });
+    assert.ok(items(all).some((item) => item.id === "tmdb:8587"));
+    assert.ok(items(all).some((item) => item.source === "web"));
+    assert.deepEqual(items(await get({ q: "The Lion King", scope: "food" })), []);
+  });
+
   /** Wikidata knows The Lion King as a film with its TMDB id; Wikipedia's search finds it first. */
   function lionKing(withTmdbId = true): void {
     const plain = globalThis.fetch;

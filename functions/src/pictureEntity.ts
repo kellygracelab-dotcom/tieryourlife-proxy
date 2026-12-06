@@ -133,6 +133,8 @@ export function entityFacts(ids: readonly string[], body: unknown, languages: re
  * film. Null: a thing ("thing" in the answer).
  */
 export function kindOfFacts(facts: EntityFacts, want: Want | null = null, scope: PictureScope = "all"): PictureKind | null {
+  // Wikidata also classes recipes as written works; the identified dish still shows as a food photo.
+  if (scope === "food" && isFoodEntity(facts)) return "thing";
   const own = facts.classes;
   // A singer in a music list is the artist the music scope shows; elsewhere a person.
   if (own.includes(HUMAN)) return wantedKinds(want, scope)?.people === "musicianJob" && anyIn("musicianJob", facts.jobs) ? "artist" : "person";
@@ -179,8 +181,16 @@ function wantedKinds(want: Want | null, scope: PictureScope): { kinds: TableKind
   }
 }
 
+/** Food photos need an identified dish, ingredient or drink. A mention of food in a title or description is insufficient. */
+export function isFoodEntity(facts: EntityFacts): boolean {
+  return anyIn("food", [Number(facts.id.slice(1)), ...facts.classes, ...facts.supers])
+    && !facts.classes.includes(HUMAN)
+    && !(["film", "tv", "games", "notAThing"] as const).some((kind) => anyIn(kind, facts.classes));
+}
+
 /** Whether an item is what the list wants: undefined where the list says nothing this can check. */
 export function factsFit(facts: EntityFacts, want: Want | null, scope: PictureScope): boolean | undefined {
+  if (scope === "food") return isFoodEntity(facts);
   const wanted = wantedKinds(want, scope);
   if (wanted === null) return undefined;
   const ids = [...facts.classes, ...facts.supers];

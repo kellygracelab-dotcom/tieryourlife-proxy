@@ -85,6 +85,7 @@ describe("decideWeb", () => {
   });
 
   it("leaves a narrow scope to its catalogues unless asked everywhere or nothing was found", () => {
+    assert.equal(decideWeb({ ...base, scope: "food", forced: true, empty: true }), "skip");
     assert.equal(decideWeb({ ...base, scope: "anime" }), "skip");
     assert.equal(decideWeb({ ...base, scope: "anime", forced: true }), "ask");
     assert.equal(decideWeb({ ...base, scope: "anime", empty: true }), "ask");
@@ -397,7 +398,7 @@ describe("the catalogues' answers", () => {
       Q3: { labels: { en: { value: "Queen Latifah" } }, claims: { ...pictured, P31: of("Q5"), P136: of("Q11401") } },
       Q4: { labels: { en: { value: "queen regnant" } }, claims: { ...pictured, P31: of("Q355567") } },
     };
-    assert.deepEqual(wikidataCandidates(["Q1", "Q2", "Q3", "Q4"], { entities }, "en", true).map(({ hit }) => hit.title), ["Abbey Road", "Queen Latifah"]);
+    assert.deepEqual(wikidataCandidates(["Q1", "Q2", "Q3", "Q4"], { entities }, "en", "music").map(({ hit }) => hit.title), ["Abbey Road", "Queen Latifah"]);
     assert.equal(wikidataCandidates(["Q1", "Q2", "Q3", "Q4"], { entities }, "en").length, 4);
     assert.equal(isMusicItem({ P31: of("Q215380") }), true);
     assert.equal(isMusicItem({ P31: of("Q5") }), false);

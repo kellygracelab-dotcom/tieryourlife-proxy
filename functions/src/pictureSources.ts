@@ -7,7 +7,7 @@ import { fold, wordsOf } from "./search";
 import { commonsCredit, commonsDetails } from "./pictureCredit";
 import { COMMONS_CARD_WIDTH, commonsFileOf, IGDB_COPY_SIZE, TMDB_COPY_SIZE, commonsPictureOf, commonsThumb, inaturalistLicence, inaturalistLicenceOfCode, linkFromAddress, mayCopy, pageLink, type PictureAttribution } from "./pictureAttribution";
 
-export const PICTURE_SCOPES = ["all", "film_tv", "anime", "games", "music", "books", "people", "animals"] as const;
+export const PICTURE_SCOPES = ["all", "film_tv", "anime", "games", "music", "books", "people", "animals", "food"] as const;
 export type PictureScope = (typeof PICTURE_SCOPES)[number];
 
 export type PictureSource = "tmdb" | "anilist" | "igdb" | "steam" | "deezer" | "openlibrary" | "inaturalist" | "wikidata" | "web";
@@ -86,6 +86,8 @@ function everySourceFor(scope: PictureScope): PictureSource[] {
       return ["openlibrary", "wikidata"];
     case "animals":
       return ["inaturalist", "wikidata"];
+    case "food":
+      return ["wikidata"];
     case "all":
       return ["tmdb", "anilist", "igdb", "steam", "deezer", "openlibrary", "inaturalist", "wikidata"];
   }
@@ -135,7 +137,7 @@ export function retryAfterMs(value: string | null, nowMs: number): number | null
 /** Scopes whose tiles are covers and posters, where anything wider than tall looks broken; the others hold photos. */
 export function wantsCovers(scope: PictureScope): boolean {
   // Music is mostly band and artist photos: Commons holds few album covers.
-  return scope !== "all" && scope !== "animals" && scope !== "music";
+  return scope !== "all" && scope !== "animals" && scope !== "music" && scope !== "food";
 }
 
 /** Below this on its short side a picture is soft in a grid tile. */
@@ -186,6 +188,7 @@ export function decideWeb(input: {
   /** The month's reserve the owner chose; [WEB_MONTHLY_CEILING] when none. */
   monthlyCeiling?: number;
 }): WebDecision {
+  if (input.scope === "food") return "skip";
   const wanted = input.forced || input.empty === true || (input.scope === "all" && input.goodMatches < WEB_WHEN_FEWER_THAN);
   if (!wanted) return "skip";
   if (!input.configured || input.offUntilMs > input.nowMs || input.usedThisMonth >= (input.monthlyCeiling ?? WEB_MONTHLY_CEILING)) return "off";
@@ -217,6 +220,7 @@ export const OWN_KINDS: Partial<Record<PictureScope, readonly PictureKind[]>> = 
   music: ["artist", "album"],
   books: ["book"],
   animals: ["animal"],
+  food: ["thing"],
 };
 
 /** 0 the scope's own kind of picture, 1 another catalogue's, 2 Wikidata's; all 0 where the scope has no kind of its own. */
@@ -718,14 +722,15 @@ export function commonsPictures(body: unknown, covers: boolean): Map<string, { c
 export { commonsThumb };
 
 /** `wbgetentities` with labels, descriptions and claims, in the order `wbsearchentities` found the ids. */
-export function wikidataCandidates(ids: readonly string[], body: unknown, language: string, onlyMusic = false, matched: ReadonlyMap<string, string> = new Map()): WikidataCandidate[] {
+export function wikidataCandidates(ids: readonly string[], body: unknown, language: string, scope: PictureScope = "all", matched: ReadonlyMap<string, string> = new Map()): WikidataCandidate[] {
   const entities = ((body as Json | null)?.entities ?? {}) as Record<string, Json>;
   return ids.flatMap((id): WikidataCandidate[] => {
     const entity = entities[id];
     if (!entity) return [];
     const claims = (entity.claims ?? {}) as Record<string, unknown>;
-    if (onlyMusic && !isMusicItem(claims)) return [];
-    const files = [...new Set(WIKIDATA_PICTURES.flatMap((property) => stringClaims(claims[property])))].slice(0, WIKIDATA_FILES);
+    if (scope === "music" && !isMusicItem(claims)) return [];
+    const properties = scope === "food" ? ["P18"] : WIKIDATA_PICTURES;
+    const files = [...new Set(properties.flatMap((property) => stringClaims(claims[property])))].slice(0, WIKIDATA_FILES);
     const file = files[0] ?? null;
     const title = labelIn(entity.labels, language);
     if (!file || !title) return [];

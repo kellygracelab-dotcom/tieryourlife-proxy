@@ -73,7 +73,7 @@ import {
 } from "./pictureSources";
 import { noteDenied, noteSourceDenied } from "./pictureAlarms";
 import { commonsPictureOf } from "./pictureAttribution";
-import { catalogueKeys, chooseEntity, entityFacts, entityKey, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
+import { catalogueKeys, chooseEntity, entityFacts, entityKey, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
 import { chargeSearch, retryAfterSeconds, type SearchCharge } from "./pictureSearchLimit";
 import { rankFor, scoreFor, sectionWant } from "./pictureOrder";
 import { dayKey } from "./quota";
@@ -369,6 +369,8 @@ function cacheKey(input: SearchInput, web: boolean, part: "" | "parts" | "retry"
  * pictures come below (`webWhenEmpty`). Each hit is then judged.
  */
 async function search(input: SearchInput, metered: boolean): Promise<PicturesAnswer | SearchLimited | null> {
+  // Both clients switch to all for "Search everywhere". Food stays scoped across retries, batch and web=1.
+  if (input.scope === "food") input = { ...input, want: { kind: "scope", scope: "food" }, forcedWeb: false, noWeb: true };
   const first = await searchAsTyped(input, metered);
   if (first === null || "limited" in first) return first;
   let answer: PicturesAnswer = first;
@@ -533,7 +535,7 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   };
 
   // Somebody already paid for the web on this search: it costs nothing to show again.
-  const cachedWithWeb = await fresh(key(true));
+  const cachedWithWeb = input.scope === "food" ? null : await fresh(key(true));
   if (cachedWithWeb) {
     noteCache("web");
     return input.quick ? { ...cachedWithWeb, rest: false } : cachedWithWeb;
@@ -790,7 +792,7 @@ async function askSource(source: PictureSource, input: SearchInput): Promise<Sou
       case "openlibrary":
         return await askOpenLibrary(input);
       case "wikidata":
-        return input.page > 1 ? { hits: [], hasMore: false } : await askWikidata(input);
+        return input.page > 1 && input.scope !== "food" ? { hits: [], hasMore: false } : await askWikidata(input);
       case "web":
         return null;
     }
@@ -1024,6 +1026,8 @@ async function askOpenLibrary(input: SearchInput): Promise<SourceAnswer> {
   return { hits: openLibraryHits(body), hasMore: found > input.page * 20 };
 }
 
+const WIKIDATA_PAGE = 20;
+
 async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
   const language = input.language.split("-")[0] ?? "en";
   const search = new URLSearchParams({
@@ -1032,7 +1036,8 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
     language,
     uselang: language,
     type: "item",
-    limit: "20",
+    limit: String(WIKIDATA_PAGE),
+    ...(input.page > 1 ? { continue: String((input.page - 1) * WIKIDATA_PAGE) } : {}),
     format: "json",
   });
   // Stage 2: on a first page Wikipedia's search is asked beside Wikidata's. It knows redirects ("GTA 5",
@@ -1041,8 +1046,9 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
   // TMDB lists first (20.11.2026).
   const entityStep = input.page === 1;
   const [found, read] = await Promise.all([
-    wikimediaJson(`https://www.wikidata.org/w/api.php?${search}`, "search") as Promise<{ search?: { id?: unknown; match?: { text?: unknown } }[] }>,
-    entityStep ? askWikipedia(input) : Promise.resolve([]),
+    wikimediaJson(`https://www.wikidata.org/w/api.php?${search}`, "search") as Promise<{ search?: { id?: unknown; match?: { text?: unknown } }[]; "search-continue"?: number }>,
+    // Food uses names and aliases: a Wikipedia article that only mentions the query can be an unrelated dish.
+    entityStep && input.scope !== "food" ? askWikipedia(input) : Promise.resolve([]),
   ]);
   // The name each item was found by: a label in another language or an alias.
   const matched = new Map((found.search ?? []).flatMap((row) => (typeof row.id === "string" && typeof row.match?.text === "string" ? [[row.id, row.match.text] as const] : [])));
@@ -1065,12 +1071,13 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
   });
   const body = await entitiesInChunks(ids, details);
   const want = input.want ?? null;
-  const facts = new Map(entityFacts(ids, body, [input.language, language]).map((one) => [one.id, one]));
+  const eligible = entityFacts(ids, body, [input.language, language]).filter((one) => input.scope !== "food" || isFoodEntity(one));
+  const facts = new Map(eligible.map((one) => [one.id, one]));
   const entities = [...facts.values()].map((one) => ({ facts: one, found: places.get(one.id) ?? {} }));
   let chosen = entityStep
     ? chooseEntity(entities, input.typed, want, input.scope)
     : null;
-  const pictured = wikidataCandidates(ids, body, input.language, input.scope === "music", matched);
+  const pictured = wikidataCandidates([...facts.keys()], body, input.language, input.scope, matched);
   // Each item shows as the kind its classes make it: a novel is a book, a band an artist (stage 2).
   for (const candidate of pictured) {
     const one = facts.get(candidate.hit.id.slice("wikidata:".length));
@@ -1089,7 +1096,7 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
   if (chosen) chosen.keys = [...new Set([...chosen.keys, ...catalogueKeys(chosen), ...(byId ? [entityKey(byId)] : [])])];
   return {
     hits: [...(byId ? [byId] : []), ...candidates.map(({ hit }) => hit)],
-    hasMore: false,
+    hasMore: input.scope === "food" && input.page < MAX_PAGE && found["search-continue"] === input.page * WIKIDATA_PAGE,
     twins: Object.fromEntries(candidates.map(({ hit, tmdbIds }) => [hit.id, tmdbIds])),
     ...(chosen ? { chosen } : {}),
   };
