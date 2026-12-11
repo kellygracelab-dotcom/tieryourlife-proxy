@@ -1,7 +1,13 @@
 import { collageArtOf, collageVersionForWrite } from "./collageArt";
 import { selectedByteFields } from "./collageRefresh";
 export { collageArtOf, previewFocusOf, webPicture } from "./collageArt";
-import { defineString } from "firebase-functions/params";
+import { moderatorEmail, moderatorUid } from "./staffParams";
+import { forgetPushToken, langOf, readRegistration, readTokenOnly, realPushSender, registerPushToken } from "./pushTokens";
+import { devicesFor } from "./pushAddress";
+import { isPushUid, isRecipient, previewOwnerPush, readOwnerPush, readPushHistory, sendOwnerPush } from "./ownerPush";
+import { cancelWait, ownWaits, previewSearchNotice, readSearchNotice, seenWait, sendSearchNotice, startWait, waitingBySearch, waitKeyOf } from "./searchWaits";
+import { activeFeedTop, FEED_TOP, FEED_TOP_MAX, forgetFeedTop, readFeedTop, readFeedTopBody, storedFeedTop } from "./feedTop";
+import { queueCounts, queueTotal } from "./queueCounts";
 import { askCommonsFully, attributionsByPicture, attributionsOf, catalogueCopyTools, commonsFilesOf, commonsKnownBefore, copiesWanted, copyCataloguePictures, coverCopiesWanted, firstWithoutPage, keepCopiesForLater, withCatalogueCopies, type CardPicture } from "./cataloguePictures";
 import { copySwitches } from "./pictureCopies";
 import { removeUploadedPhoto, restoreUploadedPhoto, slotAfterFace, takeDownFace, UNDO_WINDOW_MS } from "./facePhoto";
@@ -281,7 +287,7 @@ import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
 import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
-import { countSubjectReports, fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
+import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
   approvalWrite,
   asAuthorSees,
@@ -380,6 +386,14 @@ const QUEUE_PATH = "queue";
 const ORDER_PATH = "order";
 const NAME_CHECK_PATH = "name-check";
 const ADMIN_PATH = "admin";
+/** A device's push token: `/lists/push/token` (src/pushTokens.ts, 11.12.2026). */
+const PUSH_PATH = "push";
+/** `/lists/admin/push`: the owner's pushes (src/ownerPush.ts); `/lists/admin/feed-top`: lists on top of the feed (src/feedTop.ts). */
+const ADMIN_PUSH_PATH = "push";
+const FEED_TOP_PATH = "feed-top";
+/** `/lists/search/notify`: "Notify me when it's made"; `/lists/admin/search-waits`: the owner tells them (src/searchWaits.ts). */
+const SEARCH_WAIT_PATH = "search";
+const ADMIN_SEARCH_WAITS_PATH = "search-waits";
 const EDITORIAL_PATH = "editorial";
 const TRANSLATIONS_PATH = "translations";
 const SEARCH_MISSES_PATH = "search-misses";
@@ -427,13 +441,7 @@ const FOLLOW = "follow";
 const SUGGESTIONS = 12;
 const SUGGESTIONS_READ = 60;
 
-/**
- * Whoever reads the reports. One person, named by configuration rather than
- * by a role in the database: there is no second moderator to add, and a
- * flag on a document is a flag that can be written.
- */
-const moderatorUid = defineString("MODERATOR_UID");
-const moderatorEmail = defineString("MODERATOR_EMAIL");
+// The owner is named by configuration: `moderatorUid` and `moderatorEmail` (src/staffParams.ts).
 
 /**
  * Two keys to one door: a uid dies with a lost account, while the address
@@ -856,6 +864,12 @@ export const lists = onRequest(
           ? await reportAnything(response, identity, request.body)
           : await settleSubjectReports(response, identity, request.body, settlingTools(response, identity));
       }
+      if (segments[0] === PUSH_PATH) {
+        return await routePushToken(request.method, segments.slice(1), request.body, response, identity);
+      }
+      if (segments[0] === SEARCH_WAIT_PATH && segments[1] === "notify") {
+        return await routeSearchWait(request.method, segments.slice(2), request.body, response, identity);
+      }
       if (segments[0] === ADMIN_PATH) {
         return await routeAdmin(request.method, segments.slice(1), query, request.body, response, identity);
       }
@@ -1142,21 +1156,46 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
   // stored before `anonymous` existed lack the field an equality would need.
   // An anonymous list stays off its author's page, where the page's name
   // would be its author's; everywhere else it goes out by nobody.
+  // The owner's top (src/feedTop.ts) comes first on the first page and nowhere further down.
+  const top = await feedTopFor(filters, search !== null);
+  const topIds = new Set(top.map((doc) => doc.id));
   const shown = (doc: FirebaseFirestore.QueryDocumentSnapshot) => {
     const data = doc.data() as StoredList;
-    return inFeeds(data) && !(filters.author !== null && isAnonymous(data)) && (search === null || matchesSearch(doc.get("searchKeys"), search));
+    return !topIds.has(doc.id) && inFeeds(data) && !(filters.author !== null && isAnonymous(data)) && (search === null || matchesSearch(doc.get("searchKeys"), search));
   };
   const page = await fillVisible(
     async (last) => (await (last ? ordered.startAfter(last) : ordered).limit(FEED_PAGE_SIZE).get()).docs,
     shown,
     FEED_PAGE_SIZE,
   );
-  const followed = await followsAmong(identity, page.rows.map((doc) => doc.data() as StoredList));
+  const firstTop = filters.after ? [] : top;
+  const followed = await followsAmong(identity, [...firstTop, ...page.rows].map((doc) => doc.data() as StoredList));
 
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({
-    lists: page.rows.map((doc) => toSummary(doc.id, doc.data() as StoredList, identity, followed)),
+    lists: [
+      ...firstTop.map((doc) => ({ ...toSummary(doc.id, doc.data() as StoredList, identity, followed), featured: true })),
+      ...page.rows.map((doc) => toSummary(doc.id, doc.data() as StoredList, identity, followed)),
+    ],
     nextCursor: page.next?.id ?? null,
+  });
+}
+
+/**
+ * The owner's top lists this feed gives first (src/feedTop.ts): every one in the Community feed under
+ * either sort, those of a section in that section's feed, none for an author, a topic or a search.
+ * A list out of the feed (under review, waiting, withdrawn, taken down) is left out until it is back.
+ */
+async function feedTopFor(filters: FeedFilters, searching: boolean): Promise<FirebaseFirestore.DocumentSnapshot[]> {
+  if (searching || filters.author || filters.topic) return [];
+  const entries = activeFeedTop(await readFeedTop(), Date.now());
+  if (entries.length === 0) return [];
+  const db = getFirestore();
+  const docs = await db.getAll(...entries.map((entry) => db.collection(PUBLISHED).doc(entry.id)));
+  return docs.filter((doc) => {
+    if (!doc.exists) return false;
+    const data = doc.data() as StoredList;
+    return inFeeds(data) && (filters.category === null || data.category === filters.category);
   });
 }
 
@@ -1654,6 +1693,8 @@ async function currentStats(): Promise<StatsRead> {
 }
 export function movesLists(method: string, segments: readonly string[], verb: string | null, aboutAPerson: boolean): boolean {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+  // Push tokens, the owner's push and the feed's top move no list between sections (11.12.2026).
+  if (segments[0] === PUSH_PATH || segments[0] === SEARCH_WAIT_PATH || (segments[0] === ADMIN_PATH && [ADMIN_PUSH_PATH, FEED_TOP_PATH, ADMIN_SEARCH_WAITS_PATH].includes(segments[1] ?? ""))) return false;
   if ([TOPICS_PATH, EDITORIAL_PATH, SECTIONS_PATH, ADMIN_PATH].includes(segments[0] ?? "")) return true;
   if (segments.length > 0 && [PICTURES_PATH, SEARCH_MISSES_PATH, MODERATORS_PATH, BANS_PATH, "classify"].includes(segments[0]!)) return false;
   if (segments[1] === RANKINGS_PATH || aboutAPerson || verb === "taken") return false;
@@ -6408,6 +6449,15 @@ async function routeAdmin(
   if (method === "GET" && rest.length === 1 && rest[0] === "counts") {
     return await readAdminCounts(response, identity);
   }
+  if (rest[0] === ADMIN_PUSH_PATH || rest[0] === ADMIN_SEARCH_WAITS_PATH || rest[0] === FEED_TOP_PATH) {
+    // The owner's alone: pushes, telling the people who wait for a search, the feed's top (11.12.2026).
+    const role = await roleOf(identity);
+    if (role !== "owner") return void response.status(403).json({ error: "Not yours", code: "NOT_YOURS", ...(role === null ? {} : { detail: "owner_only" }) });
+    if (rest[0] === ADMIN_PUSH_PATH) return await routeOwnerPush(method, rest.slice(1), query, body, response, identity);
+    if (rest[0] === ADMIN_SEARCH_WAITS_PATH) return await routeSearchNotice(method, rest.slice(1), query, body, response, identity);
+    if (rest.length === 1 && method === "GET") return await readFeedTopAdmin(response, identity);
+    if (rest.length === 1 && method === "PUT") return await saveFeedTopAdmin(response, identity, body);
+  }
   if (method === "GET" && rest.length === 1 && rest[0] === "lists") {
     return await readAdminLists(response, identity, query);
   }
@@ -6426,20 +6476,221 @@ async function routeAdmin(
  * waiting: counted, never read.
  */
 async function readAdminCounts(response: Response, identity: Identity): Promise<void> {
-  if (!(await isModeratorNow(identity))) {
+  const role = await roleOf(identity);
+  if (role === null) {
     response.status(403).json({ error: "Not yours", code: "NOT_YOURS" });
     return;
   }
-  const db = getFirestore();
-  const [reports, proposals, approvals, updates, subjects] = await Promise.all([
-    db.collection(REPORTS).count().get(),
-    db.collection(SECTIONS).where("status", "==", "pending").count().get(),
-    db.collection(PUBLISHED).where("awaitingApproval", "==", true).count().get(),
-    db.collection(PENDING_UPDATES).count().get(),
-    countSubjectReports(),
-  ]);
+  // The same queues the owner's summary push counts (src/queueCounts.ts); `total` and `role` since 11.12.2026.
+  const counts = await queueCounts();
   response.setHeader("Cache-Control", "no-store");
-  response.status(200).json({ reports: reports.data().count, proposals: proposals.data().count, awaitingApproval: approvals.data().count, updatesAwaiting: updates.data().count, subjectReports: subjects });
+  response.status(200).json({ ...counts, total: queueTotal(counts), role });
+}
+
+// ---------------------------------------------------------------- pushes, search waits, feed top (11.12.2026)
+
+/** `/lists/push/token`: a device's token, as the app has it; Android only (src/pushTokens.ts). */
+async function routePushToken(method: string, rest: string[], body: unknown, response: Response, identity: Identity): Promise<void> {
+  if (rest.length !== 1 || rest[0] !== "token") return void response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
+  const platform = platformOf(response);
+  if (!(platform === "android" || (platform === null && isDemoEmulator()))) {
+    return void response.status(403).json({ error: "Pushes are for the Android app", code: "ANDROID_ONLY" });
+  }
+  if (method === "PUT") {
+    const registration = readRegistration(body);
+    if ("invalid" in registration) return void response.status(400).json({ error: "That is not a device's token", code: "INVALID", detail: registration.invalid });
+    // Admin is the owner's channel alone: anybody else's device never has it on, whatever it says.
+    const owner = isModerator(identity);
+    await registerPushToken(identity.uid, { ...registration, channels: { ...registration.channels, admin: owner && registration.channels.admin } });
+    response.setHeader("Cache-Control", "no-store");
+    return void response.status(200).json({ ok: true, admin: owner });
+  }
+  if (method === "DELETE") {
+    const token = readTokenOnly(body);
+    if (token === null) return void response.status(400).json({ error: "That is not a device's token", code: "INVALID", detail: "token" });
+    await forgetPushToken(identity.uid, token);
+    return void response.status(204).send();
+  }
+  response.status(405).json({ error: "Use PUT or DELETE" });
+}
+
+/**
+ * `/lists/search/notify`: "Notify me when it's made" (src/searchWaits.ts). Anybody in the Android app,
+ * a guest too; on the website only a signed-in person, since the site tells them on their own account.
+ */
+async function routeSearchWait(method: string, rest: string[], body: unknown, response: Response, identity: Identity): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  const nowMs = Date.now();
+  if (rest.length === 0 && method === "GET") return void response.status(200).json(await ownWaits(identity.uid, nowMs));
+  if (rest.length === 2 && rest[1] === "seen" && method === "POST") {
+    return void response.status((await seenWait(identity.uid, rest[0])) ? 204 : 404).send();
+  }
+  if (rest.length !== 0) return void response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
+  const asked = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  if (method === "POST") {
+    if (identity.isAnonymous && platformOf(response) !== "android") {
+      return void response.status(403).json({ error: "Sign in to be notified", code: "SIGN_IN_FIRST" });
+    }
+    const answer = await startWait(identity.uid, asked.q, langOf(asked.lang) ?? "en", nowMs);
+    if ("refused" in answer) {
+      return void (answer.refused === "q"
+        ? response.status(400).json({ error: "That search is not kept", code: "INVALID", detail: "q" })
+        : response.status(429).json({ error: "You wait for enough searches", code: "TOO_MANY_WAITS" }));
+    }
+    return void response.status(200).json(answer);
+  }
+  if (method === "DELETE") return void response.status((await cancelWait(identity.uid, asked.q)) ? 204 : 404).send();
+  response.status(405).json({ error: "Use GET, POST or DELETE" });
+}
+
+/** Whether a list is published and in the feed: what a push may open and the feed's top may hold. */
+async function shownList(listId: string): Promise<{ title: string; category: string | null } | null> {
+  const doc = await getFirestore().collection(PUBLISHED).doc(listId).get();
+  if (!doc.exists) return null;
+  const data = doc.data() as StoredList;
+  return inFeeds(data) ? { title: String(data.title ?? ""), category: typeof data.category === "string" ? data.category : null } : null;
+}
+
+/** A person as the owner's push form shows them: no address, and how many of their phones would take it. */
+async function pushPerson(person: Pick<Person, "uid" | "name" | "photoUrl">) {
+  return { uid: person.uid, name: person.name, photoUrl: person.photoUrl, phones: (await devicesFor({ type: "personal", uid: person.uid })).length };
+}
+
+/**
+ * `/lists/admin/push` (the owner's alone, checked by `routeAdmin`): `GET people?q=|uid=` finds a person,
+ * `GET preview?to=&uid=&lang=` counts the phones, `POST` sends (src/ownerPush.ts), `GET history` lists the last twenty.
+ */
+async function routeOwnerPush(
+  method: string,
+  rest: string[],
+  query: Record<string, unknown>,
+  body: unknown,
+  response: Response,
+  identity: Identity,
+): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  const [first = ""] = rest;
+  if (method === "GET" && first === "people" && rest.length === 1) {
+    if (isPushUid(query.uid)) {
+      let person: Person | null = null;
+      try {
+        const user = await getAuth().getUser(query.uid);
+        person = { uid: user.uid, name: user.displayName ?? "", email: "", photoUrl: user.photoURL ?? null };
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code !== "auth/user-not-found") throw error;
+      }
+      return void response.status(200).json({ people: person === null ? [] : [await pushPerson(person)] });
+    }
+    const found = matchPeople(await peopleIndex.get(loadPeople), query.q);
+    return void response.status(200).json({ people: await Promise.all(found.map(pushPerson)) });
+  }
+  if (method === "GET" && first === "preview" && rest.length === 1) {
+    if (!isRecipient(query.to)) return void response.status(400).json({ error: "To whom?", code: "INVALID", detail: "to" });
+    const uid = query.to === "person" ? (isPushUid(query.uid) ? query.uid : null) : null;
+    if (query.to === "person" && uid === null) return void response.status(400).json({ error: "Which person?", code: "INVALID", detail: "uid" });
+    const lang = query.to === "everyone" && typeof query.lang === "string" && query.lang !== "" ? langOf(query.lang) : null;
+    if (query.to === "everyone" && typeof query.lang === "string" && query.lang !== "" && lang === null) {
+      return void response.status(400).json({ error: "Which language?", code: "INVALID", detail: "lang" });
+    }
+    return void response.status(200).json(await previewOwnerPush(identity.uid, { to: query.to, uid, lang }, Date.now()));
+  }
+  if (method === "GET" && first === "history" && rest.length === 1) {
+    const names = new Map<string, string | null>();
+    const nameOf = async (uid: string) => {
+      if (!names.has(uid)) names.set(uid, await getAuth().getUser(uid).then((user) => user.displayName ?? null, () => null));
+      return names.get(uid)!;
+    };
+    return void response.status(200).json({ sends: await readPushHistory(nameOf) });
+  }
+  if (method === "POST" && rest.length === 0) {
+    const asked = readOwnerPush(body);
+    if ("invalid" in asked) return void response.status(400).json({ error: "Not a push that can go", code: "INVALID", detail: asked.invalid });
+    const answer = await sendOwnerPush(identity.uid, asked, Date.now(), { send: await realPushSender(), listShown: async (id) => (await shownList(id)) !== null });
+    return void response.status(answer.status).json(answer.body);
+  }
+  response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
+}
+
+/**
+ * `/lists/admin/search-waits` (the owner's alone): `GET preview?q=a&q=b` counts the people waiting and
+ * their phones, `POST` tells them a list is made (src/searchWaits.ts).
+ */
+async function routeSearchNotice(
+  method: string,
+  rest: string[],
+  query: Record<string, unknown>,
+  body: unknown,
+  response: Response,
+  identity: Identity,
+): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  if (method === "GET" && rest.length === 1 && rest[0] === "preview") {
+    const asked = (Array.isArray(query.q) ? query.q : [query.q]).map((one) => waitKeyOf(one));
+    if (asked.length === 0 || asked.includes(null)) return void response.status(400).json({ error: "Which searches?", code: "INVALID", detail: "q" });
+    return void response.status(200).json(await previewSearchNotice([...new Set(asked as string[])], Date.now()));
+  }
+  if (method === "POST" && rest.length === 0) {
+    const notice = readSearchNotice(body);
+    if ("invalid" in notice) return void response.status(400).json({ error: "Not a notice that can go", code: "INVALID", detail: notice.invalid });
+    const answer = await sendSearchNotice(identity.uid, notice, Date.now(), { send: await realPushSender(), shownList });
+    return void response.status(answer.status).json(answer.body);
+  }
+  response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
+}
+
+/** `GET /lists/admin/feed-top`: the owner's choice, each list as the admin shows it, or `gone`. */
+async function readFeedTopAdmin(response: Response, identity: Identity): Promise<void> {
+  const db = getFirestore();
+  const stored = await db.doc(FEED_TOP).get();
+  const entries = storedFeedTop(stored.data());
+  const docs = entries.length === 0 ? [] : await db.getAll(...entries.map((entry) => db.collection(PUBLISHED).doc(entry.id)));
+  const nowMs = Date.now();
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    max: FEED_TOP_MAX,
+    lists: entries.map((entry, index) => {
+      const doc = docs[index]!;
+      const data = doc.exists ? (doc.data() as StoredList) : null;
+      return {
+        id: entry.id,
+        untilMs: entry.untilMs,
+        active: entry.untilMs === null || entry.untilMs > nowMs,
+        shown: data !== null && inFeeds(data),
+        list: data === null ? null : toSummary(doc.id, data, identity),
+      };
+    }),
+    updatedAtMs: stored.get("updatedAtMs") ?? null,
+  });
+}
+
+/** `PUT /lists/admin/feed-top`: the whole choice at once, in its order; only lists in the feed join it. */
+async function saveFeedTopAdmin(response: Response, identity: Identity, body: unknown): Promise<void> {
+  const nowMs = Date.now();
+  const entries = readFeedTopBody(body, nowMs);
+  if ("invalid" in entries) {
+    return void (entries.invalid === "too_many"
+      ? response.status(409).json({ error: "Three at most. Unpin one first.", code: "FEED_TOP_FULL", max: FEED_TOP_MAX })
+      : response.status(400).json({ error: "Not a choice that can be kept", code: "INVALID", detail: entries.invalid }));
+  }
+  const db = getFirestore();
+  const ref = db.doc(FEED_TOP);
+  const before = storedFeedTop((await ref.get()).data());
+  const kept = new Set(before.map((entry) => entry.id));
+  // A list already chosen may stay while out of the feed (it shows again once back); a new one must be in it.
+  for (const entry of entries) {
+    if (!kept.has(entry.id) && (await shownList(entry.id)) === null) {
+      return void response.status(409).json({ error: "Only an approved public list can be pinned", code: "NOT_SHOWN", detail: entry.id });
+    }
+  }
+  const batch = db.batch();
+  batch.set(ref, { lists: entries, updatedAtMs: nowMs, updatedBy: identity.uid });
+  batch.set(db.collection("auditLog").doc(), {
+    ...auditEntry(identity.uid, "owner", "feed.top", FEED_TOP, { lists: before }, { lists: entries }),
+    at: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+  forgetFeedTop();
+  return await readFeedTopAdmin(response, identity);
 }
 
 /** `/lists/admin/updates`: the Updates waiting for staff, the longest waiting first (src/updateReview.ts). */
@@ -6719,10 +6970,24 @@ async function routeSearchMisses(method: string, body: unknown, response: Respon
       response.status(403).json({ error: "Not yours", code: "NOT_YOURS" });
       return;
     }
-    const snapshot = await getFirestore().collection(SEARCH_MISSES).orderBy("count", "desc").limit(100).get();
+    const db = getFirestore();
+    const [snapshot, waiting] = await Promise.all([db.collection(SEARCH_MISSES).orderBy("count", "desc").limit(100).get(), waitingBySearch(Date.now())]);
+    // A search people wait for is listed however rarely it was typed.
+    const listed = new Set(snapshot.docs.map((doc) => doc.get("q")));
+    const unlisted = [...waiting.keys()].filter((q) => !listed.has(q));
+    const extra = unlisted.length === 0 ? [] : (await db.getAll(...unlisted.map((q) => db.collection(SEARCH_MISSES).doc(createHash("sha256").update(q).digest("hex"))))).filter((doc) => doc.exists);
     response.setHeader("Cache-Control", "no-store");
+    // `waiting`: how many people asked to be told (src/searchWaits.ts), nobody named; `notified*` once they were.
     response.status(200).json({
-      misses: snapshot.docs.map((doc) => ({ q: doc.get("q"), count: doc.get("count") ?? 0, lastAt: doc.get("lastAt")?.toMillis() ?? 0 })),
+      misses: [...snapshot.docs, ...extra].map((doc) => ({
+        q: doc.get("q"),
+        count: doc.get("count") ?? 0,
+        lastAt: doc.get("lastAt")?.toMillis() ?? 0,
+        waiting: waiting.get(doc.get("q")) ?? 0,
+        ...(typeof doc.get("notifiedAtMs") === "number"
+          ? { notifiedAtMs: doc.get("notifiedAtMs"), notifiedListId: doc.get("notifiedListId") ?? null, notifiedListTitle: doc.get("notifiedListTitle") ?? null }
+          : {}),
+      })),
     });
     return;
   }
