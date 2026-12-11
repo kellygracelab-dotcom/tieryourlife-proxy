@@ -109,6 +109,92 @@ describe("the proxy under the demo emulators", () => {
     assert.equal(badToken.status, 401, "a token sent is checked, a bad one refused");
   });
 
+  it("puts the owner's top first in the feed and keeps pushes and search waits to their people (11.12.2026)", async () => {
+    const owner = await ownerToken();
+    const author = await newAuthor("featured");
+    const body = { title: "Featured smoke list", category: "film_tv", tiers: [TIER], items: [{ title: "Card", tierIndex: 0 }] };
+    const published = await call(author, "POST", "/lists", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    try {
+      // The feed's top: the owner's alone, three at most, first in Community under either sort and in its own section.
+      assert.equal((await call(author, "GET", "/lists/admin/feed-top")).status, 403);
+      assert.equal((await call(author, "PUT", "/lists/admin/feed-top", { lists: [{ id }] })).status, 403);
+      const tooMany = await call(owner, "PUT", "/lists/admin/feed-top", { lists: ["a", "b", "c", "d"].map((one) => ({ id: one.repeat(20) })) });
+      assert.equal(tooMany.status, 409);
+      assert.equal(tooMany.body.code, "FEED_TOP_FULL");
+      assert.equal((await call(owner, "PUT", "/lists/admin/feed-top", { lists: [{ id: "n".repeat(20) }] })).body.code, "NOT_SHOWN");
+      const pinned = await call(owner, "PUT", "/lists/admin/feed-top", { lists: [{ id, untilMs: Date.now() + 7 * 86_400_000 }] });
+      assert.equal(pinned.status, 200, JSON.stringify(pinned.body));
+      assert.equal((pinned.body.lists as { id: string; shown: boolean }[])[0]?.shown, true);
+      for (const path of ["/lists", "/lists?sort=popular", "/lists?category=film_tv"]) {
+        const first = ((await call(author, "GET", path)).body.lists as { id: string; featured?: boolean }[])[0];
+        assert.deepEqual([first?.id, first?.featured], [id, true], path);
+      }
+      const elsewhere = (await call(author, "GET", "/lists?category=games")).body.lists as { id: string }[];
+      assert.ok(!elsewhere.some((one) => one.id === id), "not in another section's feed");
+      const counted = (await call(author, "GET", "/lists")).body.lists as { id: string }[];
+      assert.equal(counted.filter((one) => one.id === id).length, 1, "once, on top");
+
+      // The counter: one number, for staff only.
+      assert.equal((await call(author, "GET", "/lists/admin/counts")).status, 403);
+      const counts = (await call(owner, "GET", "/lists/admin/counts")).body;
+      assert.equal(counts.role, "owner");
+      assert.equal(counts.total, ["reports", "proposals", "awaitingApproval", "updatesAwaiting", "subjectReports"].reduce((sum, key) => sum + Number(counts[key]), 0));
+
+      // A phone: the Admin channel only ever on for the owner's.
+      const phone = `e2e-phone-${Date.now().toString(36)}`.padEnd(48, "z");
+      const registered = await call(author, "PUT", "/lists/push/token", { token: phone, lang: "uk", channels: { admin: true, askedFor: true, news: true } });
+      assert.equal(registered.status, 200, JSON.stringify(registered.body));
+      assert.equal(registered.body.admin, false);
+      assert.equal((await call(author, "PUT", "/lists/push/token", { token: phone, platform: "web", channels: {} })).status, 400);
+
+      // The owner's sending: not for anybody else; one person by their uid, with a count of their phones first.
+      assert.equal((await call(author, "POST", "/lists/admin/push", { to: "me", title: "Hi", body: "Text" })).status, 403);
+      assert.equal((await call(author, "GET", "/lists/admin/push/history")).status, 403);
+      const uid = String(((await call(author, "GET", "/lists/mine")).body.lists as { authorUid: string }[])[0]?.authorUid);
+      const found = await call(owner, "GET", `/lists/admin/push/people?uid=${uid}`);
+      assert.deepEqual((found.body.people as { uid: string; phones: number }[]).map((one) => [one.uid, one.phones]), [[uid, 1]]);
+      const preview = await call(owner, "GET", `/lists/admin/push/preview?to=person&uid=${uid}`);
+      assert.equal(preview.body.devices, 1);
+      const toAdmin = await call(owner, "POST", "/lists/admin/push", { to: "person", uid, title: "Hi", body: "Text", opens: "admin", confirm: true });
+      assert.equal(toAdmin.body.detail, "opens", "only a push to the owner opens the admin");
+      const sent = await call(owner, "POST", "/lists/admin/push", { to: "person", uid, title: "We made it", body: "Your list is ready", opens: "list", listId: id, confirm: true });
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      assert.deepEqual([sent.body.type, sent.body.devices, sent.body.sent], ["personal", 1, 1]);
+      const history = (await call(owner, "GET", "/lists/admin/push/history")).body.sends as { id: string; to: string; toUid?: string; sent: number }[];
+      const line = history.find((one) => one.id === sent.body.id);
+      assert.deepEqual([line?.to, line?.toUid, line?.sent], ["person", uid, 1]);
+
+      // "Notify me when it's made": a signed-in person's wait, counted for the owner with nobody named, then told.
+      const query = `smoke wait ${Date.now().toString(36)}`;
+      assert.equal((await call(guest, "POST", "/lists/search/notify", { q: query })).body.code, "SIGN_IN_FIRST", "the website's guests sign in first");
+      assert.equal((await call(author, "POST", "/lists/search/notify", { q: query, lang: "uk" })).status, 200);
+      assert.deepEqual(((await call(author, "GET", "/lists/search/notify")).body.waiting as { q: string }[]).map((one) => one.q), [query]);
+      const misses = (await call(owner, "GET", "/lists/search-misses")).body.misses as { q: string; waiting: number }[];
+      assert.equal(misses.find((one) => one.q === query)?.waiting, 1);
+      assert.equal((await call(owner, "GET", `/lists/admin/search-waits/preview?q=${encodeURIComponent(query)}`)).body.people, 1);
+      const told = await call(owner, "POST", "/lists/admin/search-waits", { q: [query], listId: id, confirm: true });
+      assert.equal(told.status, 200, JSON.stringify(told.body));
+      assert.deepEqual([told.body.people, told.body.sent], [1, 1]);
+      const ready = (await call(author, "GET", "/lists/search/notify")).body.ready as { id: string; listId: string }[];
+      assert.deepEqual(ready.map((one) => one.listId), [id]);
+      assert.equal((await call(author, "POST", `/lists/search/notify/${ready[0]!.id}/seen`)).status, 204);
+      assert.deepEqual((await call(author, "GET", "/lists/search/notify")).body, { waiting: [], ready: [] });
+
+      // Signing out of the phone: nothing reaches it any more.
+      assert.equal((await call(author, "DELETE", "/lists/push/token", { token: phone })).status, 204);
+      assert.equal((await call(owner, "GET", `/lists/admin/push/preview?to=person&uid=${uid}`)).body.devices, 0);
+
+      // Withdrawn, it leaves the top by itself.
+      assert.equal((await call(author, "DELETE", `/lists/${id}`)).status, 204);
+      const after = ((await call(author, "GET", "/lists")).body.lists as { id: string }[]).map((one) => one.id);
+      assert.ok(!after.includes(id));
+    } finally {
+      await call(owner, "PUT", "/lists/admin/feed-top", { lists: [] });
+    }
+  });
+
   it("keeps a person's new list out of the feed until staff approve it, its link open meanwhile (26.11.2026)", async () => {
     const config = getFirestore(initializeApp({ projectId: PROJECT }, "smoke-approval")).doc("config/feedApproval");
     await config.set({ on: true });

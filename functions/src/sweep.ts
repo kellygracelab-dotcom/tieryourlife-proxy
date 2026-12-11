@@ -6,6 +6,9 @@ import { sweepExpiredBans } from "./banIdentities";
 import { countAccount, emptyAccounts, saveAccountCounts, sweepStats } from "./stats";
 import { importCrashlytics } from "./crashlytics";
 import { sweepDailyCounters, sweepSearchMisses } from "./dailyCounters";
+import { forgetTokensOf, sweepStaleTokens } from "./pushTokens";
+import { forgetWaitsOf, sweepSearchWaits } from "./searchWaits";
+import { sweepPushPreviews } from "./ownerPush";
 import { sweepWarmReceipts } from "./pictureWarm";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
 
@@ -53,6 +56,10 @@ export const sweepGuests = onSchedule(
     await sweepSearchMisses(nowMs)
       .then((removed) => console.log(`Search misses sweep: ${removed} removed`))
       .catch((error) => console.error("Search misses sweep failed", error));
+    // Phones not seen for ninety days, searches waited for past sixty, the owner's spent push counts (11.12.2026).
+    await Promise.all([sweepStaleTokens(nowMs), sweepSearchWaits(nowMs), sweepPushPreviews(nowMs)])
+      .then(([tokens, waits, previews]) => console.log(`Push sweep: ${tokens} phones, ${waits} search waits, ${previews} previews removed`))
+      .catch((error) => console.error("Push sweep failed", error));
     // Picture warm-up jobs past their receipt days (`pictureWarm.ts`).
     await sweepWarmReceipts(nowMs)
       .then((removed) => console.log(`Picture warm-up sweep: ${removed} removed`))
@@ -90,6 +97,8 @@ export const sweepGuests = onSchedule(
     await forgetLedgerRows(new Set(deleted));
     // Photographs a guest uploaded: no board of theirs can be kept, so no picture sweep reaches them (PX12).
     await forgetGuestUploads(deleted);
+    // Their phones and the searches they waited for: an anonymous account cannot come back for them.
+    await Promise.all([forgetTokensOf(deleted), forgetWaitsOf(deleted)]).catch((error) => console.error("Guest pushes not forgotten", error));
 
     console.log(`Guest sweep: deleted ${deleted.length} of ${doomed.length} abandoned guests${kept > 0 ? `, ${kept} kept as they linked an account or came back since the listing` : ""}`);
     if (failures.length > 0) {

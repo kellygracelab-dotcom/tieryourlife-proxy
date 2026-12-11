@@ -43,6 +43,9 @@ export const AUDIT_ACTIONS = [
   // Reports about a ranking, an author or a face (src/subjectReports.ts, 03.12.2026).
   "subject.takedown",
   "subject.dismiss",
+  // The owner's pushes and the feed's top (src/ownerPush.ts, src/feedTop.ts, 11.12.2026).
+  "push.send",
+  "feed.top",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

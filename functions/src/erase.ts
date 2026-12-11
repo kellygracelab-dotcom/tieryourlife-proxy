@@ -15,6 +15,9 @@ import { markErased } from "./auth";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 import { PENDING_UPDATES } from "./updateReview";
 import { finishUnpublishing, realUnpublishingTools, UNPUBLISHINGS } from "./unpublishing";
+import { PUSH_TOKENS } from "./pushTokens";
+import { SEARCH_WAITS } from "./searchWaits";
+import { PUSH_SENDS } from "./ownerPush";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -70,6 +73,10 @@ export const NAMED_IN: readonly { collection: string; field: string }[] = [
   { collection: SUBJECT_REPORTS, field: "reporterUid" },
   { collection: SUBJECT_REPORTS, field: "subjectUid" },
   { collection: PUBLISH_HOLDS, field: "authorUid" },
+  // Their phones, the searches they asked to be told about, and the owner's pushes to them in the history (11.12.2026).
+  { collection: PUSH_TOKENS, field: "uid" },
+  { collection: SEARCH_WAITS, field: "uid" },
+  { collection: PUSH_SENDS, field: "toUid" },
 ];
 
 /** Documents kept under the person's own uid: their recent proposals, the moderator's role, their publish lock and their recent likes. */

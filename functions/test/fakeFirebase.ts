@@ -350,6 +350,11 @@ export function install(): Fakes {
       if (!user) throw Object.assign(new Error("no user"), { code: "auth/user-not-found" });
       return user;
     },
+    async getUserByEmail(email: string) {
+      const user = [...users.values()].find((one) => one.email === email);
+      if (!user) throw Object.assign(new Error("no user"), { code: "auth/user-not-found" });
+      return user;
+    },
     async updateUser(uid: string, properties: Record<string, unknown>) {
       const user = users.get(uid);
       if (!user) throw Object.assign(new Error("no user"), { code: "auth/user-not-found" });
