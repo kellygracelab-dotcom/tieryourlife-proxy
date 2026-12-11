@@ -20,6 +20,8 @@ import {
   SEARCH_KINDS,
   SEARCH_SHOWN_FROM,
   splitKey,
+  PUSH_ASK_ACTIONS,
+  PUSH_ASK_MOMENTS,
   STEPS,
   tallyOf,
   tallyOfBatch,
@@ -467,6 +469,11 @@ export async function readStatsAnswer(period: StatsPeriod, nowMs: number): Promi
     totals: totals(days),
     previousTotals: previous ? totals(previousDays) : null,
     funnel: STEPS.map((step) => ({ step, n: total(sums, days, `step.${step}`, p) })),
+    // Asking for notifications (12.12.2026): each moment, shown -> turned on -> granted, and "Not now".
+    pushAsk: PUSH_ASK_MOMENTS.map((moment) => ({
+      moment,
+      ...Object.fromEntries(PUSH_ASK_ACTIONS.map((action) => [action, total(sums, days, `f.push.ask.${moment}.${action}`, p)])),
+    })),
     retention: retention(sums, cohortWeeks, p, today),
     rolling: { asOf: period.to, dau: total(sums, [period.to], "active", p), wau: activeInWindow(sums, period.to, 7, p), mau: activeInWindow(sums, period.to, 30, p) },
     audience: {
@@ -547,11 +554,11 @@ async function titlesOf(ids: string[], collection: string, field: string): Promi
   return out;
 }
 
-export const CSV_BLOCKS = ["daily", "totals", "funnel", "retention", "lists", "topics", "sections", "pictureSearch", "pictureMisses", "listSearch", "listMisses", "crashes", "referrers", "versions", "languages", "regions"] as const;
+export const CSV_BLOCKS = ["daily", "totals", "funnel", "pushAsk", "retention", "lists", "topics", "sections", "pictureSearch", "pictureMisses", "listSearch", "listMisses", "crashes", "referrers", "versions", "languages", "regions"] as const;
 
 /** One block of an answer as CSV, or null for a block that is not one. */
 export function csvOf(answer: Record<string, unknown>, block: string): string | null {
-  const a = answer as { daily: Record<string, unknown>[]; totals: Record<string, number>; previousTotals: Record<string, number> | null; funnel: Record<string, unknown>[]; retention: Record<string, unknown>[]; top: Record<string, Record<string, unknown>[]>; audience: Record<string, { value: string; n: number }[]> };
+  const a = answer as { daily: Record<string, unknown>[]; totals: Record<string, number>; previousTotals: Record<string, number> | null; funnel: Record<string, unknown>[]; pushAsk: Record<string, unknown>[]; retention: Record<string, unknown>[]; top: Record<string, Record<string, unknown>[]>; audience: Record<string, { value: string; n: number }[]> };
   const rowsWithColumns = (rows: Record<string, unknown>[]): string => toCsv(rows, rows.length > 0 ? Object.keys(rows[0]!) : ["empty"]);
   switch (block) {
     case "daily":
@@ -560,6 +567,8 @@ export function csvOf(answer: Record<string, unknown>, block: string): string | 
       return toCsv(Object.entries(a.totals).sort().map(([event, n]) => ({ event, n, previous: a.previousTotals?.[event] ?? "" })), ["event", "n", "previous"]);
     case "funnel":
       return toCsv(a.funnel, ["step", "n"]);
+    case "pushAsk":
+      return toCsv(a.pushAsk, ["moment", ...PUSH_ASK_ACTIONS]);
     case "retention":
       return toCsv(a.retention, ["week", "size", "d1", "d7", "d30"]);
     case "versions":

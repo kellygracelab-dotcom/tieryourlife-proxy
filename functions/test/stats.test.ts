@@ -115,6 +115,15 @@ describe("usage statistics: a client's batch (stage 2)", () => {
     assert.equal(readBatch([]), null);
   });
 
+  it("takes the push asks by moment and action, and nothing else (12.12.2026)", () => {
+    const batch = readBatch({ features: { "push.ask.published.shown": 3, "push.ask.result.turn_on": 1, "push.ask.search.granted": 2, "push.ask.search.not_now": 1, "push.ask.home.shown": 4, "push.ask.result.maybe": 1 } })!;
+    assert.deepEqual(batch.features, { "push.ask.published.shown": 3, "push.ask.result.turn_on": 1, "push.ask.search.granted": 2, "push.ask.search.not_now": 1 });
+    const tally = tallyOfBatch(batch, "2026-11-20", { firstToday: false, newSteps: [], firstCrashToday: false });
+    assert.equal(tally.events.filter((event) => event === "f.push.ask.published.shown").length, 3);
+    const answer = { daily: [], totals: {}, previousTotals: null, funnel: [], pushAsk: [{ moment: "search", shown: 4, turn_on: 3, granted: 2, not_now: 1 }], retention: [], top: {}, audience: {} };
+    assert.equal(csvOf(answer, "pushAsk"), "moment,shown,turn_on,granted,not_now\r\nsearch,4,3,2,1\r\n");
+  });
+
   it("counts the device active once a day, and only the steps the gate has not seen", () => {
     const batch = readBatch(good)!;
     const first = tallyOfBatch(batch, "2026-11-20", { firstToday: true, newSteps: ["first_board"], firstCrashToday: true });
