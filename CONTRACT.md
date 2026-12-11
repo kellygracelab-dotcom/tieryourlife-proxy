@@ -583,7 +583,7 @@ App Check, any signed-in identity (a guest too). **Send nothing while the user h
 
 - **`active`**: on the device's first batch of its **UTC day**, and only then (since 22.11.2026; before, the device's local day). The server counts `active` once per UTC day per account and platform, so a device that kept local days lost a day: east of UTC, a visit after local midnight but before UTC midnight spent the new local day's `active` on a UTC day already counted, and the rest of that local day sent none. Clients count their days as `floor(epochMillis / 86 400 000)`. `gap`: days since the previous day this device sent `active`, 1–30; **31** for the first ever day, or a gap longer than 30. `sinceFirst`: days since the first launch (0 on that day). `firstWeek`: the ISO week of the first launch, `YYYY-Www`. The device keeps its first-launch date and last active day itself; neither is sent.
 - **`steps`**: each sent **once per install, ever** (the device remembers what it sent): `first_launch`, `open_list` (opened somebody's or a house list), `first_board`, `first_card`, `full_list` (a board with 5+ cards all placed), `first_game` (finished), `shared`, `signed_in`, `published`. Send `first_launch` in the same batch as the first `active`.
-- **`features`**: counts since the last batch, 1–200 each, names from this list only: `session`, `game.{smart|king|bracket|losers}.{start|done}`, `share.image`, `share.link`, `picture.own`, `picture.link`, `picture.pick.{commons|tmdb|igdb|inaturalist|wikidata|deezer|anilist|openlibrary|web|other}` (the source of a picture chosen from search), `picture.pos.{1|2-3|4-10|11+}` (its place in the results), `board.tier`, `board.ranked` (a board made, by kind).
+- **`features`**: counts since the last batch, 1–200 each, names from this list only: `session`, `game.{smart|king|bracket|losers}.{start|done}`, `share.image`, `share.link`, `picture.own`, `picture.link`, `picture.pick.{commons|tmdb|igdb|inaturalist|wikidata|deezer|anilist|openlibrary|web|other}` (the source of a picture chosen from search), `picture.pos.{1|2-3|4-10|11+}` (its place in the results), `board.tier`, `board.ranked` (a board made, by kind), and since 12.12.2026 `push.ask.{search|published|result}.{shown|turn_on|granted|not_now}` (Android asking for notifications, the Designer's brief «Правка 12.12: разрешение»: `search` is «Notify me when it's made» after an empty search, `published` the card in «Your list is live», `result` the card on a game's result; `shown` the card, or for `search` the system dialog, was shown; `turn_on` «Turn on», or for `search` the button; `granted` the system permission was given after it; `not_now` «Not now», or for `search` a refusal in the system dialog). Like every batch, none of it is sent while «Send usage statistics» is off.
 - **`sessions`, `crashedSessions`**: sessions since the last batch and how many of them ended in a crash (Android learns it on the next start).
 - **`crashes`**: at most 5: exception `type` (≤80) and `place`, the top frame's class, method or file:line (≤120). No message text, no user data. The web sends `window.onerror` / `unhandledrejection` as `type` = error name, `place` = file:line of the build.
 - **`referrer`** (web, first visit of a session): `domain` without `www.` and without the path, `utm` = `utm_source`. Never the full address.
@@ -611,6 +611,7 @@ daily      [{day, active, step.first_launch, sessions, sessions.crashed, list.vi
              server.5xx, server.appCheckRefused, server.searchLimit, active.android?, active.web?}]
 totals     {event: n} for the period (every event above and every client feature as f.<name>); previousTotals likewise or null
 funnel     [{step, n}] in the order of the steps above: devices that reached it in the period
+pushAsk    [{moment, shown, turn_on, granted, not_now}] for search, published, result (since 12.12.2026): the push.ask features summed
 retention  [{week, size, d1, d7, d30}] for first-launch weeks starting in the period; a share 0..1,
            null until every device of the week has had that day
 rolling    {asOf: to, dau, wau, mau}
@@ -622,7 +623,7 @@ top        {lists [{id, title, views, takes}], topics [{id, name, opens, follows
 links      {crashlytics, playConsole, searchConsole}
 ```
 
-CSV blocks: `daily`, `totals`, `funnel`, `retention`, `lists`, `topics`, `sections`, `pictureSearch`, `pictureMisses`, `listSearch`, `listMisses`, `crashes`, `referrers`, `versions`, `languages`, `regions`. A cell beginning with `= + - @` is prefixed with `'`. The answer is read fresh each time: no hourly cache.
+CSV blocks: `daily`, `totals`, `funnel`, `pushAsk`, `retention`, `lists`, `topics`, `sections`, `pictureSearch`, `pictureMisses`, `listSearch`, `listMisses`, `crashes`, `referrers`, `versions`, `languages`, `regions`. A cell beginning with `= + - @` is prefixed with `'`. The answer is read fresh each time: no hourly cache.
 
 **How exact each number is.** Label them on the screen as below.
 

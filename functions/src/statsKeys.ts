@@ -287,6 +287,15 @@ export function tallyOf(facts: RequestFacts): Tally {
 export const STEPS = ["first_launch", "open_list", "first_board", "first_card", "full_list", "first_game", "shared", "signed_in", "published"] as const;
 export type Step = (typeof STEPS)[number];
 
+/**
+ * Asking for notifications on Android (12.12.2026, the Designer's brief «Правка 12.12: разрешение»): at
+ * which moment, and what happened. `search` is "Notify me when it's made" after an empty search,
+ * `published` the card in "Your list is live", `result` the card on a game's result.
+ */
+export const PUSH_ASK_MOMENTS = ["search", "published", "result"] as const;
+export const PUSH_ASK_ACTIONS = ["shown", "turn_on", "granted", "not_now"] as const;
+const PUSH_ASK_FEATURES = PUSH_ASK_MOMENTS.flatMap((moment) => PUSH_ASK_ACTIONS.map((action) => `push.ask.${moment}.${action}` as const));
+
 /** What clients may count. Anything else in a batch is ignored. */
 export const FEATURES = [
   "session",
@@ -300,6 +309,7 @@ export const FEATURES = [
   "picture.pick.deezer", "picture.pick.anilist", "picture.pick.openlibrary", "picture.pick.web", "picture.pick.other",
   "picture.pos.1", "picture.pos.2-3", "picture.pos.4-10", "picture.pos.11+",
   "board.tier", "board.ranked",
+  ...PUSH_ASK_FEATURES,
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
