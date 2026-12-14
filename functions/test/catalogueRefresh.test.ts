@@ -189,6 +189,9 @@ describe("a refresh run", () => {
   it("leaves a board showing an old address the same card as the list's moved one", () => {
     const moved = currentAddresses([{ imageUrl: NEW_POSTER, attribution: { formerUrls: [POSTER] } }, { imageUrl: STEAM }, null]);
     assert.deepEqual([...moved], [[POSTER, NEW_POSTER]]);
+    const aliases = [{ imageUrl: NEW_POSTER, attribution: { formerUrls: [POSTER] } }];
+    assert.equal(currentAddresses([...aliases, { imageUrl: POSTER }]).has(POSTER), false);
+    assert.equal(currentAddresses([...aliases, { imageUrl: STEAM, attribution: { formerUrls: [POSTER] } }]).has(POSTER), false);
   });
 });
 

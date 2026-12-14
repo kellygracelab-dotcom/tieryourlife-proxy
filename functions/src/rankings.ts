@@ -62,12 +62,21 @@ export type Publication =
  */
 export function currentAddresses(source: readonly unknown[]): Map<string, string> {
   const moved = new Map<string, string>();
+  const keep = new Set<string>();
   for (const raw of source) {
     const card = (raw ?? {}) as { imageUrl?: unknown; attribution?: { formerUrls?: unknown } };
+    if (typeof card.imageUrl !== "string") continue;
+    keep.add(card.imageUrl);
     const former = card.attribution?.formerUrls;
-    if (typeof card.imageUrl !== "string" || !Array.isArray(former)) continue;
-    for (const url of former) if (typeof url === "string" && url !== card.imageUrl) moved.set(url, card.imageUrl);
+    if (!Array.isArray(former)) continue;
+    for (const url of former) {
+      if (typeof url !== "string") continue;
+      if (moved.has(url) && moved.get(url) !== card.imageUrl) keep.add(url);
+      else moved.set(url, card.imageUrl);
+    }
   }
+  // A URL still in use, or with two different successors, cannot identify a move.
+  for (const url of keep) moved.delete(url);
   return moved;
 }
 

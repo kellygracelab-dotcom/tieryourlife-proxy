@@ -1,4 +1,4 @@
-import { nextRevision } from "../src/listRevision";
+import { contentWritten, nextRevision } from "../src/listRevision";
 
 /** The flags the one-off backfills take: which project, and `--apply` to write. */
 export interface BackfillOptions {
@@ -51,7 +51,7 @@ export interface GuardedUpdate {
  * A batch that fails is written again one by one, so one document changed
  * meanwhile leaves only itself alone; a later run picks it up.
  */
-const fieldsOf = (one: GuardedUpdate): Record<string, unknown> => (one.revise ? { ...one.fields, ...nextRevision() } : one.fields);
+const fieldsOf = (one: GuardedUpdate): Record<string, unknown> => (one.revise ? { ...one.fields, ...nextRevision(), ...contentWritten() } : one.fields);
 
 export async function writeGuarded(db: FirebaseFirestore.Firestore, updates: readonly GuardedUpdate[], log: (line: string) => void): Promise<{ written: number; leftAlone: number }> {
   let written = 0;

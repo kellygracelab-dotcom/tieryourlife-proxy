@@ -15,6 +15,7 @@ import {
   readPendingUpdate,
   readRefusedMark,
   refusalReason,
+  sameUpdateAgain,
   staleForAuthor,
   whyOf,
   wordingWithin,
@@ -115,7 +116,7 @@ describe("an Update held for staff (29.11.2026)", () => {
   });
 
   it("approves by writing the waiting version over the list: a revision past both, its removals, no marks", () => {
-    const write = approvalWrite({ revision: 7, underReview: false, category: "film_tv" }, pending({ revision: 6, cleared: ["coverAttribution"] }));
+    const write = approvalWrite({ revision: 7, contentRevision: 5, underReview: false, category: "film_tv" }, pending({ revision: 6, cleared: ["coverAttribution"] }));
     assert.equal(write.title, "New title");
     assert.equal(write.revision, 8, "a refresh moved the list past the waiting revision meanwhile");
     assert.equal(write.sentKey, "k6");
@@ -142,6 +143,32 @@ describe("an Update held for staff (29.11.2026)", () => {
     assert.equal(decided.topicId, "T1", "its topic decided away meanwhile: the list stays where it is");
     assert.equal(decided.title, "New title");
     assert.equal(approvalWrite({ revision: 5 }, pending({ list: { title: "x", underReview: true } })).underReview, false, "only the list says whether it is hidden");
+  });
+
+  it("acknowledges the exact accepted Update across address-only revisions and keeps legacy retries adjacent", () => {
+    const receipt = { revision: 10, contentRevision: 8, sentRevision: 8, sentKey: "request-at-5" };
+    assert.equal(sameUpdateAgain(receipt, 5, "request-at-5"), true);
+    assert.equal(sameUpdateAgain(receipt, 5, "another-request"), false);
+    assert.equal(sameUpdateAgain(receipt, null, "request-at-5"), false);
+    assert.equal(sameUpdateAgain({ ...receipt, contentRevision: 9 }, 5, "request-at-5"), false);
+    assert.equal(sameUpdateAgain({ ...receipt, updateRefused: { revision: 11 } }, 5, "request-at-5"), false);
+    assert.equal(sameUpdateAgain({ revision: 8, sentKey: "legacy" }, 5, "legacy"), false);
+    assert.equal(sameUpdateAgain({ revision: 8, sentKey: "legacy" }, 7, "legacy"), true);
+  });
+
+  it("only carries the waiting receipt onto an approval with unchanged author content", () => {
+    const waiting = pending({ approvedRevision: 7, revision: 8 });
+    const list = { revision: 9, contentRevision: 5, sentKey: "older", sentRevision: 5 };
+    const seen = asAuthorSees(list, waiting);
+    assert.equal(sameUpdateAgain(seen, 5, waiting.sentKey), true);
+    const unchanged = approvalWrite(list, waiting);
+    assert.equal(unchanged.sentRevision, 10);
+    assert.equal(unchanged.sentKey, waiting.sentKey);
+    for (const changed of [{ ...list, contentRevision: 9 }, { ...list, movedByStaff: { at: 1 } }]) {
+      assert.equal(sameUpdateAgain(asAuthorSees(changed, waiting), 5, waiting.sentKey), false);
+      assert.ok(isDelete(approvalWrite(changed, waiting).sentKey));
+    }
+    assert.ok(isDelete(approvalWrite(list, waiting, true).sentKey));
   });
 
   it("finds the asked place gone when its topic is removed, rejected or merged, or its proposed section decided", () => {
