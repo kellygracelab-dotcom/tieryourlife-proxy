@@ -139,6 +139,8 @@ export function toFullBoard(id: string, data: BoardDocument, nowMs: number = Dat
     ...(data.coverFocus ? { coverFocus: data.coverFocus } : {}),
     authorName: data.authorName ?? null,
     publishedId: data.publishedId ?? null,
+    ...(typeof data.publishedRevision === "number" ? { publishedRevision: data.publishedRevision } : {}),
+    ...(typeof data.topicId === "string" ? { topicId: data.topicId } : {}),
     deletedAt: data.deletedAt ?? null,
     tiers: data.tiers ?? [],
     items: data.items ?? [],
@@ -402,6 +404,11 @@ export async function write(
       storedOrigin: { ...(stored?.origin ? { origin: stored.origin } : {}), ...(stored?.takenFrom ? { takenFrom: stored.takenFrom } : {}), ...(stored?.rankingChoice ? { rankingChoice: stored.rankingChoice } : {}) },
       storedSourceIndexes: new Map((stored?.items ?? []).filter((item) => item.sourceIndex !== undefined).map((item) => [item.uid, item.sourceIndex!])),
       storedFavourite: favouriteOf(stored),
+      storedPublication: {
+        publishedId: stored?.publishedId ?? null,
+        ...(typeof stored?.publishedRevision === "number" ? { publishedRevision: stored.publishedRevision } : {}),
+        ...(typeof stored?.topicId === "string" ? { topicId: stored.topicId } : {}),
+      },
       isAnonymous: identity.isAnonymous, boardsAlreadyKept: kept });
     if (!decision.ok) return { rejection: decision };
     // Catalogue pictures shown from our shared copies, when the board still fits; revision and fingerprint stay the device's.

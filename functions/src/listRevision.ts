@@ -42,8 +42,9 @@ export function nextRevision(): { revision: FieldValue } {
 
 /**
  * `baseRevision` in a body that replaces a list: the revision the client's
- * copy was read at. Absent or null: the client does not say (older clients),
- * and the write is not checked. Anything but a whole number from 0 is "invalid".
+ * copy was read at. Absent or null: the client does not know it, and since 14.12.2026 the list is written
+ * only if what was sent is the same by meaning (nothing to write) — otherwise the author is shown the list
+ * (`src/sameList.ts`). Anything but a whole number from 0 is "invalid".
  */
 export function readBaseRevision(body: unknown): number | null | "invalid" {
   if (body === null || typeof body !== "object" || !("baseRevision" in body)) return null;
@@ -55,4 +56,53 @@ export function readBaseRevision(body: unknown): number | null | "invalid" {
 /** Whether a replacement read at [base] would write over a newer revision. */
 export function staleBase(base: number | null, stored: { revision?: unknown } | null | undefined): boolean {
   return base !== null && base !== revisionOf(stored);
+}
+
+/** How many of a list's last Updates are known again by their key. */
+export const UPDATE_KEYS_KEPT = 10;
+const UPDATE_KEY = /^[A-Za-z0-9_-]{8,100}$/;
+
+/**
+ * `updateKey` in a body that replaces a list (14.12.2026): one per press of Update, the same when the client
+ * sends that press again after a lost answer. Absent or null: none. Anything but 8–100 letters, digits, `-` or `_`
+ * is "invalid".
+ */
+export function readUpdateKey(body: unknown): string | null | "invalid" {
+  if (body === null || typeof body !== "object") return null;
+  const value = (body as { updateKey?: unknown }).updateKey;
+  if (value === null || value === undefined) return null;
+  return typeof value === "string" && UPDATE_KEY.test(value) ? value : "invalid";
+}
+
+/** One Update a list remembers: its key and the revision it wrote. */
+export interface UpdateKeyEntry {
+  k: string;
+  r: number;
+  /** The body's hash (`sentKey`): the same key with another body is not that Update sent again. */
+  h?: string;
+}
+
+/** The Updates a stored list remembers, oldest first. */
+export function updateKeysOf(data: { updateKeys?: unknown } | null | undefined): UpdateKeyEntry[] {
+  const raw = data?.updateKeys;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((one): one is UpdateKeyEntry => one !== null && typeof one === "object" && typeof one.k === "string" && Number.isSafeInteger(one.r));
+}
+
+/** What a list remembers after the Update [key] wrote [revision]: the last [UPDATE_KEYS_KEPT]. */
+export function updateKeysAfter(data: { updateKeys?: unknown } | null | undefined, key: string, revision: number, sentKey: string): UpdateKeyEntry[] {
+  return [...updateKeysOf(data).filter((one) => one.k !== key), { k: key, r: revision, h: sentKey }].slice(-UPDATE_KEYS_KEPT);
+}
+
+/**
+ * The revision this very Update already wrote, when it is sent again: its [key] with the same body ([sentKey]).
+ * Not one staff refused since (it is not the list). Null: new — a client without keys sending its Update again
+ * is answered by content instead (`unchanged` when it is the list).
+ */
+export function updatedBefore(seen: { updateKeys?: unknown; updateRefused?: unknown } | null | undefined, key: string | null, sentKey: string): number | null {
+  if (seen === null || seen === undefined || key === null) return null;
+  const entry = updateKeysOf(seen).find((one) => one.k === key && (one.h === undefined || one.h === sentKey));
+  if (entry === undefined) return null;
+  const refused = (seen.updateRefused as { revision?: unknown } | null | undefined)?.revision;
+  return refused === entry.r ? null : entry.r;
 }

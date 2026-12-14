@@ -56,6 +56,12 @@ describe("the content's revision", () => {
     assert.equal(staleForAuthor(7, seen, null), true, "read before the waiting Update");
     assert.equal(staleForAuthor(8, seen, null), false);
     const write = approvalWrite({ revision: 7, contentRevision: 5 }, pending);
-    assert.ok(write.contentRevision instanceof FieldValue, "the field is deleted");
+    assert.deepEqual([write.revision, write.contentRevision], [8, 8]);
+    // Pictures moved while it waited (14.12.2026): its author's base, 8, stays a base.
+    const moved = approvalWrite({ revision: 9, contentRevision: 5 }, pending);
+    assert.deepEqual([moved.revision, moved.contentRevision], [10, 8]);
+    assert.equal(staleForAuthor(8, moved as { revision: number; contentRevision: number }, null), false);
+    // Content written meanwhile (staff, the house): the approved version is the content's revision.
+    assert.ok(approvalWrite({ revision: 9 }, pending).contentRevision instanceof FieldValue, "the field is deleted");
   });
 });

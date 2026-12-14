@@ -497,8 +497,12 @@ export function copySourceOf(original: string): string | null {
  * than the one a card keeps has not moved it.
  */
 export function samePictureOtherSize(a: string, b: string): boolean {
-  const sizeless = (url: string) => url.replace(/\/t\/p\/(?:original|w\d{2,4}|h\d{2,4})\//, "/t/p/*/").replace(/(images\.igdb\.com\/igdb\/image\/upload)\/t_[a-z0-9_]+\//, "$1/*/");
-  return a !== b && sizeless(a) === sizeless(b) && sizeless(a) !== a;
+  return a !== b && sizelessAddress(a) === sizelessAddress(b) && sizelessAddress(a) !== a;
+}
+
+/** A catalogue address with its size taken out (TMDB's `/t/p/{size}/`, IGDB's `/t_{size}/`); any other as it is. */
+export function sizelessAddress(url: string): string {
+  return url.replace(/\/t\/p\/(?:original|w\d{2,4}|h\d{2,4})\//, "/t/p/*/").replace(/(images\.igdb\.com\/igdb\/image\/upload)\/t_[a-z0-9_]+\//, "$1/*/");
 }
 
 /** A copy's name in our bucket, `w-{32 hex}`, whatever list it was copied into and by whichever attempt. */
