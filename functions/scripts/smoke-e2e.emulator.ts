@@ -12,6 +12,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, E2E_NOT_COPIED_PHOTO, STUB_PICTURE } from "../src/emulator";
 import { decideStore, MAX_BOARD_BYTES, MAX_PLAY_HISTORY } from "../src/sync";
+import { applyPictureMoves } from "../src/refreshPictures";
 import { rewritePictures } from "../src/pictureCopyUpkeep";
 import { outsideName } from "../src/pictureAttribution";
 import { addressOf } from "../src/publishedPictures";
@@ -1033,6 +1034,93 @@ describe("the proxy under the demo emulators", () => {
     assert.notEqual(current[1].imageUrl, previous[1].imageUrl);
     assert.equal(current[2].imageUrl, previous[2].imageUrl);
     assert.equal(await files(), 4);
+  });
+
+  it("keeps nightly poster moves on a reordered board and acknowledges only its exact accepted Update", async () => {
+    const db = getFirestore(initializeApp({ projectId: PROJECT }, "nightly-update-retry"));
+    const author = await newAuthor("nightly-update");
+    const poster = (name: string) => `https://image.tmdb.org/t/p/w500/nightly-${name}.jpg`;
+    const first = { title: "Same title", imageUrl: poster("before"), tierIndex: 0 };
+    const second = { ...first, imageUrl: poster("other") };
+    const body = { title: "Nightly move", category: "film_tv", tiers: [TIER], items: [first, second], coverImageUrl: first.imageUrl, coverImageUrls: [first.imageUrl, second.imageUrl] };
+    const made = await call(author, "POST", "/lists", body);
+    assert.equal(made.status, 201);
+    const id = String(made.body.id);
+    const ref = db.collection("publishedLists").doc(id);
+    const edit = (data: unknown) => call(author, "POST", `/lists/${id}`, data);
+    const move = (from: string, to: string) => applyPictureMoves(ref, new Map([[poster(from), poster(to)]]), "");
+    assert.equal(await move("before", "middle"), true);
+    assert.equal(await move("middle", "after"), true);
+    assert.equal(await move("before", "stale-lookup"), false);
+    const snapshot = await ref.get();
+    assert.deepEqual([snapshot.get("revision"), snapshot.get("contentRevision")], [3, 1]);
+
+    const reordered = { ...body, items: [second, first], baseRevision: 1 };
+    const pair = await Promise.all([edit(reordered), edit(reordered)]);
+    for (const reply of pair) assert.deepEqual([reply.status, reply.body.revision], [200, 4], JSON.stringify(reply));
+    const saved = await ref.get();
+    assert.deepEqual(saved.get("items").map((card: { imageUrl: string }) => card.imageUrl), [second.imageUrl, poster("after")]);
+    assert.deepEqual([saved.get("coverImageUrl"), saved.get("previewImages")], [poster("after"), [poster("after"), second.imageUrl]]);
+    assert.equal((await edit(reordered)).body.revision, 4);
+    assert.ok((await ref.get()).updateTime!.isEqual(saved.updateTime!));
+    assert.equal(await move("after", "latest"), true);
+    const retry = await edit(reordered);
+    assert.deepEqual([retry.status, retry.body.revision], [200, 5]);
+    assert.equal(retry.body.sentRevision, undefined);
+    const conflict = await edit({ ...reordered, title: "Other device" });
+    assert.deepEqual([conflict.status, conflict.body.code], [409, "LIST_CHANGED"]);
+    const replace = { ...reordered, items: [second, { ...first, imageUrl: poster("chosen") }], baseRevision: 5 };
+    assert.equal((await edit(replace)).status, 200);
+    assert.equal((await ref.get()).get("items")[1].imageUrl, poster("chosen"));
+    assert.equal(await move("latest", "stale-lookup"), true, "only the unchanged manual cover still names it");
+    assert.equal((await ref.get()).get("items")[1].imageUrl, poster("chosen"));
+    assert.equal((await edit(reordered)).status, 409);
+  });
+
+  it("keeps a nightly Update receipt while held and on unchanged approval, but never after a staff content change", async () => {
+    const db = getFirestore(initializeApp({ projectId: PROJECT }, "nightly-held-update"));
+    const config = db.doc("config/feedApproval");
+    await config.set({ on: true });
+    try {
+      const author = await newAuthor("nightly-held");
+      const moderator = await ownerToken();
+      const old = "https://image.tmdb.org/t/p/w500/held-old.jpg";
+      const next = old.replace("old", "next");
+      const newest = old.replace("old", "newest");
+      const body = { title: "Original", category: "film_tv", tiers: [TIER], items: [{ title: "Film", imageUrl: old, tierIndex: 0 }] };
+      const made = await call(author, "POST", "/lists", body);
+      assert.equal(made.status, 201);
+      const id = String(made.body.id);
+      const ref = db.collection("publishedLists").doc(id);
+      const path = `/lists/${id}`;
+      const edit = (data: unknown) => call(author, "POST", path, data);
+      const decide = (revision: number) => call(moderator, "POST", `/lists/admin/updates/${id}/approve`, { revision });
+      assert.equal((await call(moderator, "POST", path + "/approve", {})).status, 204);
+      await applyPictureMoves(ref, new Map([[old, next]]), "");
+      const sent = { ...body, title: "Review this nightly update e2e-worth-a-look", baseRevision: 1 };
+      const held = await edit(sent);
+      assert.deepEqual([held.status, held.body.revision, held.body.updateUnderReview], [200, 3, true]);
+      assert.equal((await edit(sent)).body.updateUnderReview, true);
+      assert.equal((await call(token, "POST", path, sent)).status, 403);
+      assert.equal((await call(guest, "GET", path)).body.title, "Original");
+      assert.equal(await applyPictureMoves(ref, new Map([[next, newest]]), ""), true);
+      assert.equal((await edit(sent)).body.updateUnderReview, true);
+      assert.equal((await decide(3)).status, 204);
+      const accepted = await edit(sent);
+      assert.deepEqual([accepted.status, accepted.body.revision, accepted.body.updateUnderReview], [200, 4, undefined]);
+      assert.equal((await ref.get()).get("items")[0].imageUrl, newest);
+      const revised = { ...sent, baseRevision: 4, title: "Another nightly update e2e-worth-a-look" };
+      const waiting = await edit(revised);
+      assert.equal(waiting.body.updateUnderReview, true);
+      assert.equal((await call(moderator, "POST", path + "/move", { category: "games" })).status, 204);
+      assert.equal((await edit(revised)).status, 409, "a staff content change while pending");
+      assert.equal((await decide(Number(waiting.body.revision))).status, 204);
+      const conflict = await edit(revised);
+      assert.deepEqual([conflict.status, conflict.body.code], [409, "LIST_CHANGED"]);
+      assert.equal((await ref.get()).get("category"), "games");
+    } finally {
+      await config.delete();
+    }
   });
 
   it("takes the author's next Update after a late catalogue copy moved the list's revision, from the site's and the app's copy (Web, 04.12.2026)", async () => {

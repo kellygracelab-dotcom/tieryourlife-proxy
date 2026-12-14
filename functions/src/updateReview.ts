@@ -164,6 +164,9 @@ export function asAuthorSees<T extends object>(approved: T, pending: PendingUpda
   if (pending === null) return approved;
   const now = approved as Record<string, unknown>;
   const seen: Record<string, unknown> = { ...now, ...pending.list, revision: pending.revision, sentKey: pending.sentKey };
+  // The separate waiting document binds its hash to the accepted revision. Never inherit the live list's receipt.
+  seen.sentRevision = pending.revision;
+  if (!pendingReceiptCurrent(now, pending)) delete seen.sentKey;
   // The waiting version is its author's content: its revision is the content's.
   delete seen.contentRevision;
   for (const field of pending.cleared) delete seen[field];
@@ -172,6 +175,21 @@ export function asAuthorSees<T extends object>(approved: T, pending: PendingUpda
     else delete seen[field];
   }
   return seen as T;
+}
+
+/** The request hash includes baseRevision. Older documents only prove the original adjacent case. */
+export function sameUpdateAgain(
+  stored: { revision?: unknown; contentRevision?: unknown; sentKey?: unknown; sentRevision?: unknown; updateRefused?: unknown },
+  base: number | null,
+  key: string,
+): boolean {
+  if (base === null || stored.sentKey !== key || stored.updateRefused) return false;
+  const accepted = stored.sentRevision === undefined ? base + 1 : stored.sentRevision;
+  return accepted === contentRevisionOf(stored);
+}
+
+function pendingReceiptCurrent(current: Record<string, unknown>, pending: PendingUpdate): boolean {
+  return contentRevisionOf(current) <= pending.approvedRevision && !movedSince(current, pending);
 }
 
 /** The revision the next version gets: past the list's, the waiting one's and a refused one's. */
@@ -199,11 +217,14 @@ export function staleForAuthor(base: number | null, seen: { revision?: unknown; 
  * removed, or its proposed section decided).
  */
 export function approvalWrite(current: Record<string, unknown>, pending: PendingUpdate, placeGone = false): Record<string, unknown> {
+  const revision = Math.max(pending.revision, revisionOf(current) + 1);
+  const sameContent = !placeGone && pendingReceiptCurrent(current, pending);
   const write: Record<string, unknown> = {
     ...pending.list,
     updatedAt: FieldValue.serverTimestamp(),
-    revision: Math.max(pending.revision, revisionOf(current) + 1),
-    sentKey: pending.sentKey,
+    revision,
+    sentKey: sameContent ? pending.sentKey : FieldValue.delete(),
+    sentRevision: sameContent ? revision : FieldValue.delete(),
     pendingUpdate: FieldValue.delete(),
     updateRefused: FieldValue.delete(),
     ...contentWritten(),
