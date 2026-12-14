@@ -11,8 +11,7 @@
 import { createHash } from "node:crypto";
 import { collageVersionForWrite } from "./collageArt";
 import { getFirestore, type DocumentReference } from "firebase-admin/firestore";
-import { PENDING_UPDATES } from "./updateReview";
-import { keptContentRevision, nextRevision } from "./listRevision";
+import { nextRevision } from "./listRevision";
 import { copyQueuedPictures, keepPictureCopies, type CopyRescue } from "./pictureCopyUpkeep";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import {
@@ -52,32 +51,6 @@ import { publishAfterWork } from "./publishAfterJobs";
 import { notePurge, purgeWaitingNotes, realPurgeNoteTools } from "./webCdnPurge";
 import { retryPictureDeletions } from "./pictureDeletions";
 import { finishStaleUnpublishings, realUnpublishingTools } from "./unpublishing";
-
-/** Apply catalogue lookups only to addresses still shown when the transaction commits. */
-export function applyPictureMoves(ref: DocumentReference, moves: ReadonlyMap<string, string>, prefix: string): Promise<boolean> {
-  return ref.firestore.runTransaction(async (transaction) => {
-    const fresh = await transaction.get(ref);
-    const list = fresh.data();
-    if (!list) return false;
-    const fields = movedFields(prefix ? list.snapshot : list, moves, prefix);
-    if (Object.keys(fields).length === 0) return false;
-    // An approval must not put an address back while replacing the live list with its held version.
-    // Read the private document only for an affected live list with a pending mark.
-    if (!prefix && list.pendingUpdate) {
-      const waiting = ref.firestore.collection(PENDING_UPDATES).doc(ref.id);
-      const snapshot = await transaction.get(waiting);
-      if (snapshot.exists && snapshot.get("revision") === list.pendingUpdate.revision) {
-        const pendingFields = movedFields(snapshot.get("list"), moves, "list.");
-        if (Object.keys(pendingFields).length > 0) transaction.update(waiting, pendingFields);
-      }
-    }
-    // A client's earlier content base remains valid. Card formerUrls record the address moves.
-    transaction.update(ref, prefix ? fields : {
-      ...fields, collageVersion: collageVersionForWrite(list), ...nextRevision(), ...keptContentRevision(list),
-    });
-    return true;
-  });
-}
 
 const LISTS = "publishedLists";
 const RANKINGS = "rankings";
@@ -250,7 +223,15 @@ export async function refreshCataloguePictures(nowMs: number): Promise<Record<st
       ...rankings.docs.filter((doc) => touches(doc.data(), "snapshot.")).map((doc): [DocumentReference, string] => [doc.ref, "snapshot."]),
     ];
     for (const [ref, prefix] of targets) {
-      const changed = await applyPictureMoves(ref, moves, prefix).catch((error) => {
+      const changed = await db.runTransaction(async (transaction) => {
+        const fresh = await transaction.get(ref);
+        if (!fresh.exists) return false;
+        const fields = movedFields(prefix ? fresh.get("snapshot") : fresh.data(), moves, prefix);
+        if (Object.keys(fields).length === 0) return false;
+        // A list's revision moves, so an editor's copy from before cannot put the old addresses back.
+        transaction.update(ref, prefix ? fields : { ...fields, collageVersion: collageVersionForWrite(fresh.data()), ...nextRevision() });
+        return true;
+      }).catch((error) => {
         console.error(`Picture refresh: ${ref.path} not moved: ${(error as Error).message}`);
         return false;
       });
