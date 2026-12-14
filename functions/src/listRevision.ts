@@ -78,6 +78,8 @@ export function readUpdateKey(body: unknown): string | null | "invalid" {
 export interface UpdateKeyEntry {
   k: string;
   r: number;
+  /** The body's hash (`sentKey`): the same key with another body is not that Update sent again. */
+  h?: string;
 }
 
 /** The Updates a stored list remembers, oldest first. */
@@ -88,16 +90,19 @@ export function updateKeysOf(data: { updateKeys?: unknown } | null | undefined):
 }
 
 /** What a list remembers after the Update [key] wrote [revision]: the last [UPDATE_KEYS_KEPT]. */
-export function updateKeysAfter(data: { updateKeys?: unknown } | null | undefined, key: string, revision: number): UpdateKeyEntry[] {
-  return [...updateKeysOf(data).filter((one) => one.k !== key), { k: key, r: revision }].slice(-UPDATE_KEYS_KEPT);
+export function updateKeysAfter(data: { updateKeys?: unknown } | null | undefined, key: string, revision: number, sentKey: string): UpdateKeyEntry[] {
+  return [...updateKeysOf(data).filter((one) => one.k !== key), { k: key, r: revision, h: sentKey }].slice(-UPDATE_KEYS_KEPT);
 }
 
 /**
- * The revision this very Update already wrote, when it is sent again: by its [key], or, from a client that
- * sends none, when the list's content is still the one a body identical byte for byte ([sentKey]) wrote. Null: new.
+ * The revision this very Update already wrote, when it is sent again: its [key] with the same body ([sentKey]).
+ * Not one staff refused since (it is not the list). Null: new — a client without keys sending its Update again
+ * is answered by content instead (`unchanged` when it is the list).
  */
-export function updatedBefore(seen: { updateKeys?: unknown; sentKey?: unknown; revision?: unknown } | null | undefined, key: string | null, sentKey: string): number | null {
-  if (seen === null || seen === undefined) return null;
-  if (key !== null) return updateKeysOf(seen).find((one) => one.k === key)?.r ?? null;
-  return seen.sentKey === sentKey ? revisionOf(seen) : null;
+export function updatedBefore(seen: { updateKeys?: unknown; updateRefused?: unknown } | null | undefined, key: string | null, sentKey: string): number | null {
+  if (seen === null || seen === undefined || key === null) return null;
+  const entry = updateKeysOf(seen).find((one) => one.k === key && (one.h === undefined || one.h === sentKey));
+  if (entry === undefined) return null;
+  const refused = (seen.updateRefused as { revision?: unknown } | null | undefined)?.revision;
+  return refused === entry.r ? null : entry.r;
 }

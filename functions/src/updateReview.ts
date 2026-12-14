@@ -206,7 +206,11 @@ export function approvalWrite(current: Record<string, unknown>, pending: Pending
     sentKey: pending.sentKey,
     pendingUpdate: FieldValue.delete(),
     updateRefused: FieldValue.delete(),
-    ...contentWritten(),
+    // Its author's devices hold the waiting version's revision: still a base when nothing but pictures'
+    // addresses was written to the list while it waited (14.12.2026).
+    ...(contentRevisionOf(current) <= pending.approvedRevision
+      ? { contentRevision: pending.revision }
+      : contentWritten()),
   };
   for (const field of pending.cleared) write[field] = FieldValue.delete();
   for (const field of STAFF_FIELDS) delete write[field];

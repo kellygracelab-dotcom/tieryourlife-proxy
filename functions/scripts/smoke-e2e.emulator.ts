@@ -1252,16 +1252,19 @@ describe("the proxy under the demo emulators", () => {
       topicId: { from: null, to: topic.id },
     });
 
-    // The move is not the author's content (14.12.2026): their board from before it, with the place it had, is the
-    // list as it is now, base 1 or 2, and nothing is written; the move holds.
+    // Their board from before the move, with the place it had, is the list as it is now (14.12.2026): base 1 or 2,
+    // «unchanged», nothing written, the move holds.
     for (const baseRevision of [1, 2]) {
       assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, baseRevision }), { status: 200, body: { id, topicId: topic.id, underReview: false, revision: 2, outcome: "unchanged" } });
     }
     const kept = await lists.doc(id).get();
     assert.equal(kept.get("category"), topic.section);
     assert.equal(kept.get("topicId"), topic.id);
-    // A card added on the board from before the move: written, the move kept.
-    const added = await call(author, "POST", `/lists/${id}`, { ...body, items: [...body.items, { title: "Card 2", tierIndex: 0 }], baseRevision: 1 });
+    // A card added on the board from before the move: the list is shown back (the move is content); from after it, written, the move kept.
+    const twoCards = { ...body, items: [...body.items, { title: "Card 2", tierIndex: 0 }] };
+    const old = await call(author, "POST", `/lists/${id}`, { ...twoCards, baseRevision: 1 });
+    assert.deepEqual([old.status, old.body.outcome], [409, "conflict"]);
+    const added = await call(author, "POST", `/lists/${id}`, { ...twoCards, baseRevision: 2 });
     assert.deepEqual([added.status, added.body.outcome, added.body.topicId, added.body.revision], [200, "updated", topic.id, 3]);
 
     assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, category: "games", baseRevision: 3 }), { status: 200, body: { id, topicId: null, underReview: false, revision: 4, outcome: "updated" } });

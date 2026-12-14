@@ -55,12 +55,25 @@ const SIZED_SUFFIX = /_p_[a-f0-9-]{36}$/;
  */
 export function pictureIdentity(url: string, originalUrl?: string | null): [string, string | null] {
   const copy = copyNameOf(url);
-  const path = copy === null ? SITE_PICTURE.exec(url)?.[1] ?? bucketPathOf(url) : null;
+  const path = copy === null ? SITE_PICTURE.exec(url)?.[1] ?? bucketPathOf(url) ?? storagePathOf(url) : null;
   // A copy shown at one of the site's addresses is still the copy: its `w-` name.
   const named = path === null ? null : /\/(w-[0-9a-f]{32})(?:_p_[a-f0-9-]{36})?$/.exec(path)?.[1] ?? null;
   const key = copy ?? named ?? (path !== null ? `s:${path.replace(SIZED_SUFFIX, "")}` : outsideName(url));
   const catalogue = originalUrl ?? (copy === null && path === null ? url : null);
   return [key, catalogue === null ? null : `o:${sizelessAddress(catalogue)}`];
+}
+
+const STORAGE_FILE = /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/[^/]+\/o\/([^?#]+)/;
+
+/** The path of a file in any bucket's Storage address (the emulator's included); null for any other address. */
+function storagePathOf(url: string): string | null {
+  const encoded = STORAGE_FILE.exec(url)?.[1];
+  if (encoded === undefined) return null;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
 }
 
 function samePicture(a: [string, string | null] | null, b: [string, string | null] | null): boolean {

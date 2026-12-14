@@ -286,7 +286,7 @@ import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { contentRevisionOf, contentWritten, keptContentRevision, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
+import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
 import { sameByMeaning } from "./sameList";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
@@ -3453,6 +3453,7 @@ async function publish(
   // the same by meaning is answered "unchanged" and writes nothing, whatever the client knew; otherwise it is
   // written only over the version it was edited from, and an author who did not know that version, or edited an
   // older one, is shown the list as it is now, to compare. A waiting Update counts as the list (`asAuthorSees`).
+  let sentForCompare: Parameters<typeof sameByMeaning>[0] | null = null;
   if (existingId !== null && previous !== null && approved !== null) {
     const placement = {
       category: attachment.kind === "none" ? implied?.category ?? section.category : attachment.category,
@@ -3472,6 +3473,7 @@ async function publish(
       ownCopies: ownCopiesNow,
       houseExtras,
     };
+    sentForCompare = sent;
     // The author's own photographs compared by their copies are the same only while the copy is of the version in their folder.
     const used = new Map([...ownCopiesNow].filter(([id]) => decision.draft.items.some((item) => item.pictureId === id && item.imageUrl === null) || (decision.draft.coverPictureId === id && decision.draft.coverImageUrl === null)));
     if (sameByMeaning(sent, previous, moved) && (used.size === 0 || await ownCopiesCurrent(identity.uid, used))) {
@@ -3815,8 +3817,12 @@ async function publish(
           writtenBefore.revision = writtenAt;
           return UPDATED_ALREADY;
         }
-        // Written since this request read it: the author is shown it, as when the list was older to begin with.
-        if (baseRevision === null || staleForAuthor(baseRevision, seenNow, refusedNow)) return { changed: seenNow as StoredList, approvedNow: current as StoredList };
+        // Written since this request read it: the same as what was sent (two presses of one board) is `unchanged`;
+        // otherwise the author is shown it, as when the list was older to begin with.
+        if (baseRevision === null || staleForAuthor(baseRevision, seenNow, refusedNow)) {
+          const same = sentForCompare !== null && sameByMeaning(sentForCompare, seenNow, currentAddresses((seenNow as StoredList).items ?? []));
+          return { changed: seenNow as StoredList, approvedNow: current as StoredList, same };
+        }
       }
       if (existingId && JSON.stringify(current?.updatedAt ?? null) !== JSON.stringify(approved?.updatedAt ?? null)) return PUBLICATION_CHANGED;
       if (existingId && revisionOf(current) !== revisionOf(approved)) return PUBLICATION_CHANGED;
@@ -3842,7 +3848,7 @@ async function publish(
         ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
         sentKey,
-        ...(existingId && updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision) } : {}),
+        ...(existingId && updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision, sentKey) } : {}),
         // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
         // flag read before the transaction was written back over the hiding (QA Д2, 03.12.2026).
         ...(current?.underReview === true ? { underReview: true } : {}),
@@ -3930,7 +3936,7 @@ async function publish(
         transaction.set(collection.doc(existingId), {
           pendingUpdate: { revision, at: FieldValue.serverTimestamp() },
           updateRefused: FieldValue.delete(),
-          ...(updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision) } : {}),
+          ...(updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision, sentKey) } : {}),
         }, { merge: true });
         return null;
       }
@@ -3969,8 +3975,9 @@ async function publish(
       return null;
     }
     if (earlier !== null && typeof earlier === "object" && "changed" in earlier) {
-      const { changed, approvedNow } = earlier as { changed: StoredList; approvedNow: StoredList };
-      if (existingId !== null) listDiffers(response, baseRevision === null ? "baseUnknown" : "conflict", existingId, changed, approvedNow, identity);
+      const { changed, approvedNow, same } = earlier as { changed: StoredList; approvedNow: StoredList; same: boolean };
+      if (existingId !== null && same) unchangedUpdate(response, existingId, approvedNow, changed, pendingNowOf(changed));
+      else if (existingId !== null) listDiffers(response, baseRevision === null ? "baseUnknown" : "conflict", existingId, changed, approvedNow, identity);
       return null;
     }
     if (earlier === PUBLISHED_TOO_HEAVY) {
@@ -4104,6 +4111,11 @@ const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist
 function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number): void {
   const revision = writtenAt >= contentRevisionOf(stored) ? revisionOf(stored) : writtenAt;
   response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
+}
+
+/** Whether a list as its author sees it is a waiting Update (`asAuthorSees` over a `pendingUpdate`). */
+function pendingNowOf(seen: StoredList): boolean {
+  return seen.pendingUpdate !== undefined && seen.pendingUpdate !== null;
 }
 
 /** An Update that says what the list already says ([seen], as its author sees it): nothing was written. */
@@ -5974,8 +5986,9 @@ async function moveList(response: Response, identity: Identity, listId: string, 
       { category: stored.category, topicId: from },
       { category: update.category, topicId: update.topicId },
     );
-    // Not its author's content (14.12.2026): an Update from before the move keeps it by `movedByStaff`, so it is not old.
-    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...keptContentRevision(stored) });
+    // Content (a board may name the place in a form `holdStaffMoves` cannot map back): an Update from before the
+    // move is compared with the list, and one that says the same is `unchanged` (14.12.2026).
+    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...contentWritten() });
     const change = changedFields(stored as unknown as Record<string, unknown>, update);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.move", `${PUBLISHED}/${listId}`, change.before, change.after));
     if (from !== null && from !== update.topicId) {

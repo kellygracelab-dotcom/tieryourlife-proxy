@@ -131,16 +131,17 @@ describe("updateKey", () => {
     assert.equal(readUpdateKey({ updateKey: 12345678 }), "invalid");
   });
 
-  it("remembers the last ten, and knows a press sent again", () => {
-    let list: { updateKeys?: unknown; sentKey?: string; revision?: number } = {};
-    for (let at = 1; at <= 12; at++) list = { updateKeys: updateKeysAfter(list, `press-000${at}`, at), revision: at, sentKey: `hash${at}` };
+  it("remembers the last ten, and knows a press sent again with its body", () => {
+    let list: { updateKeys?: unknown; updateRefused?: unknown } = {};
+    for (let at = 1; at <= 12; at++) list = { updateKeys: updateKeysAfter(list, `press-000${at}`, at, `hash${at}`) };
     assert.equal((list.updateKeys as unknown[]).length, UPDATE_KEYS_KEPT);
-    assert.equal(updatedBefore(list, "press-0001", "x"), null);
-    assert.equal(updatedBefore(list, "press-0005", "x"), 5);
-    assert.equal(updatedBefore(list, "press-00012", "x"), 12);
-    // A client without keys: only the body that wrote the content there now.
-    assert.equal(updatedBefore(list, null, "hash12"), 12);
-    assert.equal(updatedBefore(list, null, "hash11"), null);
+    assert.equal(updatedBefore(list, "press-0001", "hash1"), null);
+    assert.equal(updatedBefore(list, "press-0005", "hash5"), 5);
+    assert.equal(updatedBefore(list, "press-00012", "hash12"), 12);
+    // The same key with another body is not that press; nor is a press staff refused since; nor a body without a key.
+    assert.equal(updatedBefore(list, "press-00012", "hash11"), null);
+    assert.equal(updatedBefore({ ...list, updateRefused: { revision: 12, reason: "x", at: 1 } }, "press-00012", "hash12"), null);
+    assert.equal(updatedBefore(list, null, "hash12"), null);
   });
 });
 
