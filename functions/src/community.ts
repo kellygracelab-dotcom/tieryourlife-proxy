@@ -285,7 +285,7 @@ import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
@@ -301,7 +301,6 @@ import {
   readPendingUpdate,
   readRefusedMark,
   refusalReason,
-  sameUpdateAgain,
   staleForAuthor,
   whyOf,
   wordingWithin,
@@ -3293,15 +3292,14 @@ async function publish(
   // The first reads go together (19.11.2026: one after another they added up);
   // what they say is still answered in this order.
   const pendingRef = existingId ? db.collection(PENDING_UPDATES).doc(existingId) : null;
-  const [ban, earlierFromBoard, hold, [existing, pendingRead]] = await Promise.all([
+  const [ban, earlierFromBoard, hold, existing, pendingRead] = await Promise.all([
     readBan(identity),
     fromBoard === null ? Promise.resolve(null) : fromBoard.get(),
     // A list already up is held as well: pouring the withdrawn one into it would otherwise do.
     db.collection(PUBLISH_HOLDS).doc(byline.uid).get(),
-    // Retry acknowledgements depend on the live list and its pending Update at the same instant.
-    existingId && pendingRef
-      ? db.runTransaction((tx) => tx.getAll(collection.doc(existingId), pendingRef), { readOnly: true })
-      : Promise.resolve([null, null]),
+    existingId ? collection.doc(existingId).get() : Promise.resolve(null),
+    // An Update of it waiting for staff (src/updateReview.ts, 29.11.2026).
+    pendingRef === null ? Promise.resolve(null) : pendingRef.get(),
   ]);
   // Before anything is written or answered: somebody who may not publish may not
   // replace what they published either, or a ban would last exactly as long
@@ -3316,7 +3314,7 @@ async function publish(
   // Whose list this is, settled before the body is judged (a replaced list's
   // tiers set its limit): replacing somebody else's list should cost nothing.
   let previous: StoredList | null = null;
-  if (existing) {
+  if (existing !== null) {
     if (!existing.exists) {
       response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
       return;
@@ -3434,19 +3432,6 @@ async function publish(
   const target = existingId ?? collection.doc().id;
   const nameSuffix = `_p_${randomUUID()}`;
   const pictureTools = realOutsideTools(identity.uid);
-  // Bind old editor URLs to the server's unambiguous history before deciding what needs copying.
-  const moved = currentAddresses(previous?.items ?? []);
-  const before = attributionsByPicture(previous?.items);
-  for (const item of decision.draft.items) {
-    const now = item.imageUrl === null ? undefined : moved.get(item.imageUrl);
-    if (now === undefined) continue;
-    const knownId = before.get(storageMediaUrl(now))?.id;
-    if (item.sent?.id && knownId && item.sent.id !== knownId) continue;
-    item.imageUrl = now;
-  }
-  const draft = decision.draft;
-  if (draft.coverImageUrl) draft.coverImageUrl = moved.get(draft.coverImageUrl) ?? draft.coverImageUrl;
-  draft.coverImageUrls = draft.coverImageUrls.map((url) => moved.get(url) ?? url);
   const outsideUrls = outsideAddressesIn(settle(decision.draft, new Map()), target, pictureTools.bucket);
   if (outsideUrls.length > MAX_OUTSIDE_PICTURES_PER_LIST) {
     refuse(response, { ok: false, reason: "too_large", detail: "Too many pictures from other sites" });
@@ -3472,7 +3457,15 @@ async function publish(
   };
   const committed = previousPictures === null ? new Map<string, string>() : committedOutsideCopies(previousPictures, outsideUrls, `published/${target}/`, pictureTools.bucket);
 
+  // A board from before the list's pictures moved still shows their old addresses: the same cards, at the new ones.
+  const moved = currentAddresses(previous?.items ?? []);
+  for (const item of decision.draft.items) {
+    const now = item.imageUrl === null ? undefined : moved.get(item.imageUrl);
+    if (now !== undefined) item.imageUrl = now;
+  }
+
   // Each card's attribution, and copies of the catalogue pictures we may keep.
+  const before = attributionsByPicture(previous?.items);
   const cards: CardPicture[] = decision.draft.items.map((item) => {
     // Only a picture of the person's own folder can say it came from another site.
     const { web, manual: _manual, ...sent } = item.sent ?? {};
@@ -3804,7 +3797,6 @@ async function publish(
         ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
         sentKey,
-        ...(existingId ? { sentRevision: revision } : {}),
         // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
         // flag read before the transaction was written back over the hiding (QA Д2, 03.12.2026).
         ...(current?.underReview === true ? { underReview: true } : {}),
@@ -3889,7 +3881,7 @@ async function publish(
       }
       if (pendingWrite !== null && existingId && pendingRef !== null) {
         transaction.set(pendingRef, pendingWrite);
-        transaction.set(collection.doc(existingId), { pendingUpdate: { revision, at: FieldValue.serverTimestamp() }, updateRefused: FieldValue.delete(), sentKey: FieldValue.delete(), sentRevision: FieldValue.delete() }, { merge: true });
+        transaction.set(collection.doc(existingId), { pendingUpdate: { revision, at: FieldValue.serverTimestamp() }, updateRefused: FieldValue.delete() }, { merge: true });
         return null;
       }
       // A clean Update replaces one that waited.
@@ -4053,6 +4045,12 @@ function wikimediaNotReady(response: Response, code: "SOURCE_BUSY" | "PICTURES_N
 
 const HOUSE_PICTURE_RETRY_MS = 60_000;
 const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist"]);
+
+/** Whether [stored] is the revision that this very Update ([sentKey], read at [baseRevision]) wrote. */
+function sameUpdateAgain(stored: { revision?: unknown; contentRevision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
+  // The content's revision: pictures copied after the first sending do not make it another Update.
+  return baseRevision !== null && stored.sentKey === sentKey && contentRevisionOf(stored) === baseRevision + 1;
+}
 
 /**
  * The answer the Update already written gave: sent again after a lost answer, it is not refused as stale.
