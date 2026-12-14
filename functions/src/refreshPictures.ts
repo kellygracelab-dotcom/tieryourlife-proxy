@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { collageVersionForWrite } from "./collageArt";
 import { getFirestore, type DocumentReference } from "firebase-admin/firestore";
-import { nextRevision } from "./listRevision";
+import { keptContentRevision, nextRevision } from "./listRevision";
 import { copyQueuedPictures, keepPictureCopies, type CopyRescue } from "./pictureCopyUpkeep";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import {
@@ -228,8 +228,9 @@ export async function refreshCataloguePictures(nowMs: number): Promise<Record<st
         if (!fresh.exists) return false;
         const fields = movedFields(prefix ? fresh.get("snapshot") : fresh.data(), moves, prefix);
         if (Object.keys(fields).length === 0) return false;
-        // A list's revision moves, so an editor's copy from before cannot put the old addresses back.
-        transaction.update(ref, prefix ? fields : { ...fields, collageVersion: collageVersionForWrite(fresh.data()), ...nextRevision() });
+        // A list's revision moves, its content's does not (14.12.2026): an Update from a board that still shows the old
+        // addresses is not old, and is given the new ones as it is taken (`currentAddresses`, from `formerUrls`).
+        transaction.update(ref, prefix ? fields : { ...fields, collageVersion: collageVersionForWrite(fresh.data()), ...nextRevision(), ...keptContentRevision(fresh.data()) });
         return true;
       }).catch((error) => {
         console.error(`Picture refresh: ${ref.path} not moved: ${(error as Error).message}`);

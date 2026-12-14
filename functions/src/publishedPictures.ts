@@ -244,6 +244,16 @@ export const SOURCE_GENERATION = "sourceGeneration";
  * Whether the copy at [copyPath] was made from the photograph at [privateFile] as it is now. A copy from
  * before 26.11.2026 does not say, and is made again once. Unreadable either side: not the same.
  */
+/**
+ * Whether the author's own photographs [copies] (picture id → its copy's path in a list's folder) are each
+ * still the version their copy was made from: a photo replaced in its folder is another picture.
+ */
+export async function ownCopiesCurrent(authorUid: string, copies: ReadonlyMap<string, string>): Promise<boolean> {
+  const bucket = getStorage().bucket();
+  const checks = await Promise.all([...copies].map(([id, path]) => sameVersion(bucket, privatePath(authorUid, id), path)));
+  return checks.every(Boolean);
+}
+
 async function sameVersion(bucket: ReturnType<ReturnType<typeof getStorage>["bucket"]>, privateFile: string, copyPath: string): Promise<boolean> {
   try {
     const [[source], [copy]] = await Promise.all([bucket.file(privateFile).getMetadata(), bucket.file(copyPath).getMetadata()]);

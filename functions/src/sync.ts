@@ -101,6 +101,13 @@ export interface StoredBoard extends OriginMetadata {
   coverFocus?: CoverFocus;
   authorName: string | null;
   publishedId: string | null;
+  /**
+   * The published list's revision this board was last sent at or found the same as (14.12.2026): the
+   * `baseRevision` of its next Update, on whichever device it is opened. Absent when not known.
+   */
+  publishedRevision?: number;
+  /** The topic the published list has, as its last answer said; absent for none or not known. */
+  topicId?: string;
   /** When the whole board went to the trash, or null while it is in use. */
   deletedAt: number | null;
   tiers: StoredTier[];
@@ -418,6 +425,8 @@ export interface StoreInput {
   storedSourceIndexes?: ReadonlyMap<string, number>;
   /** The star already kept for this board, if any. */
   storedFavourite?: Favourite | null;
+  /** What this board knew of its published list: kept while a write leaves it out and names the same list. */
+  storedPublication?: { publishedId: string | null; publishedRevision?: number; topicId?: string };
 }
 
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -435,6 +444,29 @@ export function settleFavourite(source: Record<string, unknown>, stored: Favouri
   if (!isTime(changedAt) || !(at === null || isTime(at))) return "invalid";
   if (stored !== null && stored.favouriteChangedAt > changedAt) return stored;
   return { favouritedAt: at === null ? null : Math.floor(at), favouriteChangedAt: Math.floor(changedAt) };
+}
+
+const TOPIC_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * What a board keeps of its published list (14.12.2026): `publishedRevision` and `topicId` as sent, `null` for
+ * none; left out, what was kept while the board names the same list, so a writer that does not know them
+ * cannot wipe them, and a board published again as another list does not carry the old one's.
+ */
+export function settlePublication(
+  source: Record<string, unknown>,
+  publishedId: string | null,
+  stored: { publishedId: string | null; publishedRevision?: number; topicId?: string },
+): { publishedRevision?: number; topicId?: string } | "invalid" {
+  const same = publishedId !== null && stored.publishedId === publishedId;
+  const revision = source.publishedRevision;
+  const topic = source.topicId;
+  if (revision !== undefined && revision !== null && !(typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0)) return "invalid";
+  if (topic !== undefined && topic !== null && !(typeof topic === "string" && TOPIC_ID.test(topic))) return "invalid";
+  if (publishedId === null) return {};
+  const keptRevision = revision === undefined ? (same ? stored.publishedRevision : undefined) : revision ?? undefined;
+  const keptTopic = topic === undefined ? (same ? stored.topicId : undefined) : topic ?? undefined;
+  return { ...(keptRevision === undefined ? {} : { publishedRevision: keptRevision }), ...(keptTopic === undefined ? {} : { topicId: keptTopic }) };
 }
 
 /**
@@ -498,6 +530,7 @@ export function decideStore({
   storedOrigin = {},
   storedSourceIndexes = new Map(),
   storedFavourite = null,
+  storedPublication = { publishedId: null },
 }: StoreInput): StoreDecision {
   // An anonymous identity lives in the install, so keeping its boards would be
   // a backup whose key is destroyed by the very thing it protects against.
@@ -642,6 +675,9 @@ export function decideStore({
   const coverFocus = settleCoverFocus(source, board, storedCoverFocus);
   if (coverFocus === "invalid") return { ok: false, reason: "invalid", detail: `coverFocus: ${FOCUS_RANGE}` };
   if (coverFocus !== null) board.coverFocus = coverFocus;
+  const publication = settlePublication(source, board.publishedId, storedPublication);
+  if (publication === "invalid") return { ok: false, reason: "invalid", detail: "publishedRevision: a whole number from 0 or null; topicId: an id or null" };
+  Object.assign(board, publication);
   const favourite = settleFavourite(source, storedFavourite);
   if (favourite === "invalid") return { ok: false, reason: "invalid", detail: "favouritedAt: a time in ms or null, with favouriteChangedAt: a time in ms" };
   if (favourite !== null) Object.assign(board, favourite);

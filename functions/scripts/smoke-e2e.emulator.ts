@@ -424,12 +424,13 @@ describe("the proxy under the demo emulators", () => {
     assert.equal(first.status, 201, JSON.stringify(first.body));
     const shown = async () => String(((await call(author, "GET", `/lists/${first.body.id}`)).body.items as { imageUrl: string }[])[0].imageUrl);
     const before = await shown();
-    const updated = await call(author, "POST", `/lists/${first.body.id}`, { ...body, title: "Own photograph, kept again" });
+    const updated = await call(author, "POST", `/lists/${first.body.id}`, { ...body, title: "Own photograph, kept again", baseRevision: 1 });
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
     assert.equal(await shown(), before, "the same photograph keeps its copy");
     await photo.save(blankPng(500, 500), { contentType: "image/png", resumable: false });
-    const replaced = await call(author, "POST", `/lists/${first.body.id}`, { ...body, title: "Own photograph, replaced" });
-    assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+    // Since 14.12.2026: the same board, its photo replaced in its folder, is not «unchanged».
+    const replaced = await call(author, "POST", `/lists/${first.body.id}`, { ...body, title: "Own photograph, kept again", baseRevision: updated.body.revision });
+    assert.deepEqual([replaced.status, replaced.body.outcome], [200, "updated"], JSON.stringify(replaced.body));
     assert.notEqual(await shown(), before, "a replaced photograph is copied again");
   });
 
@@ -955,7 +956,7 @@ describe("the proxy under the demo emulators", () => {
     assert.equal((await call(token, "POST", `/lists/${published.body.id}`, { ...body, anonymous: true })).body.code, "ANONYMOUS_GONE", "a named list does not turn anonymous");
     // One published anonymously before stays anonymous on a republish, an old phone's switch still on.
     await getFirestore(initializeApp({ projectId: PROJECT }, "smoke-old-anonymous")).collection("publishedLists").doc(String(published.body.id)).update({ anonymous: true });
-    const again = await call(token, "POST", `/lists/${published.body.id}`, { ...body, title: "Anonymous smoke list, again", anonymous: true });
+    const again = await call(token, "POST", `/lists/${published.body.id}`, { ...body, title: "Anonymous smoke list, again", anonymous: true, baseRevision: published.body.revision });
     assert.equal(again.status, 200, JSON.stringify(again.body));
     assert.equal((await call(guest, "GET", `/lists/${published.body.id}`)).body.anonymous, true);
     const reporter = (await identity("signUp", {})).idToken;
@@ -988,7 +989,7 @@ describe("the proxy under the demo emulators", () => {
     const lists = getFirestore(initializeApp({ projectId: PROJECT }, "smoke-hold")).collection("publishedLists");
     await lists.doc(id).set({ underReview: true }, { merge: true });
 
-    const again = await call(author, "POST", `/lists/${id}`, { ...body, title: "Hidden smoke list, again" });
+    const again = await call(author, "POST", `/lists/${id}`, { ...body, title: "Hidden smoke list, again", baseRevision: published.body.revision });
     assert.equal(again.status, 200, JSON.stringify(again.body));
     assert.equal((await lists.doc(id).get()).get("underReview"), true);
   });
@@ -1069,6 +1070,93 @@ describe("the proxy under the demo emulators", () => {
     assert.deepEqual([stale.status, stale.body.code], [409, "LIST_CHANGED"], JSON.stringify(stale.body));
   });
 
+  it("answers an Update by its content: unchanged, updated once per press, or the list shown back to compare (Danylo, 14.12.2026)", async () => {
+    if (!getApps().some((app) => app.name === "[DEFAULT]")) initializeApp({ projectId: PROJECT });
+    const lists = getFirestore().collection("publishedLists");
+    const author = await newAuthor("outcome");
+    const OLD = "https://image.tmdb.org/t/p/w500/outcome-old.jpg";
+    const NEW = "https://image.tmdb.org/t/p/w500/outcome-new.jpg";
+    const body = { title: "Outcome films", category: "film_tv", tiers: [TIER], items: [{ title: "Alien", imageUrl: OLD, tierIndex: 0 }, { title: "Heat", tierIndex: 0 }] };
+    const published = await call(author, "POST", "/lists", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    const stamp = async () => ((await lists.doc(id).get()).get("updatedAt") as { toMillis(): number }).toMillis();
+    const before = await stamp();
+
+    // The same list sent again, with its base, an old one or none: «Up to date», nothing written.
+    for (const base of [{ baseRevision: 1 }, {}, { baseRevision: null }]) {
+      const same = await call(author, "POST", `/lists/${id}`, { ...body, ...base, updateKey: `same-${Object.keys(base).length}-press` });
+      assert.deepEqual([same.status, same.body.outcome, same.body.revision], [200, "unchanged", 1], JSON.stringify(same.body));
+    }
+    assert.deepEqual([(await lists.doc(id).get()).get("revision"), await stamp()], [1, before]);
+
+    // The picture refresh moves a poster: the revision moves, the content's does not, and the old address comes back as the new one.
+    await lists.doc(id).update({
+      items: [{ title: "Alien", imageUrl: NEW, tierIndex: 0, attribution: { source: "tmdb", formerUrls: [OLD] } }, { title: "Heat", imageUrl: null, tierIndex: 0 }],
+      previewImages: [NEW], revision: FieldValue.increment(1), contentRevision: 1,
+    });
+    const afterRefresh = await call(author, "POST", `/lists/${id}`, { ...body, baseRevision: 1, updateKey: "refresh-same-press" });
+    assert.deepEqual([afterRefresh.status, afterRefresh.body.outcome, afterRefresh.body.revision], [200, "unchanged", 2]);
+
+    // One press: added a card. Its answer lost, the press is sent again: the same answer, nothing written twice.
+    const added = { ...body, items: [...body.items, { title: "Ran", tierIndex: 0 }], baseRevision: 1, updateKey: "add-ran-press-1" };
+    const first = await call(author, "POST", `/lists/${id}`, added);
+    assert.deepEqual([first.status, first.body.outcome, first.body.revision], [200, "updated", 3], JSON.stringify(first.body));
+    assert.equal(((await lists.doc(id).get()).get("items") as { imageUrl: string | null }[])[0]!.imageUrl, NEW, "the old address was taken as the new one");
+    const retried = await call(author, "POST", `/lists/${id}`, added);
+    assert.deepEqual([retried.status, retried.body.outcome, retried.body.revision], [200, "updated", 3]);
+    assert.equal((await lists.doc(id).get()).get("revision"), 3);
+
+    // Another device edited the version before it: the list is shown back, and nothing is written.
+    const other = await call(author, "POST", `/lists/${id}`, { ...body, title: "Outcome films, from the phone", baseRevision: 1, updateKey: "phone-press-1" });
+    assert.deepEqual([other.status, other.body.code, other.body.outcome, other.body.revision], [409, "LIST_CHANGED", "conflict", 3], JSON.stringify(other.body));
+    const shown = other.body.published as { revision: number; title: string; items: unknown[] };
+    assert.deepEqual([shown.revision, shown.title, shown.items.length], [3, "Outcome films", 3]);
+    const blind = await call(author, "POST", `/lists/${id}`, { ...body, title: "Outcome films, base unknown", updateKey: "blind-press-1" });
+    assert.deepEqual([blind.status, blind.body.code, blind.body.outcome, (blind.body.published as { revision: number }).revision], [409, "LIST_CHANGED", "baseUnknown", 3]);
+    assert.equal((await lists.doc(id).get()).get("title"), "Outcome films");
+
+    // «Replace published version» with the version seen; once the list moved on again, a new comparison instead.
+    const replaced = await call(author, "POST", `/lists/${id}`, { ...body, title: "Outcome films, from the phone", baseRevision: shown.revision, updateKey: "phone-replace-1" });
+    assert.deepEqual([replaced.status, replaced.body.outcome, replaced.body.revision], [200, "updated", 4]);
+    const late = await call(author, "POST", `/lists/${id}`, { ...body, title: "Outcome films, too late", baseRevision: shown.revision, updateKey: "tab-replace-1" });
+    assert.deepEqual([late.status, late.body.outcome, (late.body.published as { title: string; revision: number }).revision], [409, "conflict", 4]);
+    assert.equal((late.body.published as { title: string }).title, "Outcome films, from the phone");
+    const bad = await call(author, "POST", `/lists/${id}`, { ...body, baseRevision: 4, updateKey: "no" });
+    assert.deepEqual([bad.status, bad.body.code, bad.body.detail], [400, "INVALID", "updateKey"]);
+
+    // A board keeps what it knows of its list, also through a writer that does not know the fields.
+    const board = { title: "Outcome films", fingerprint: "outcome", publishedId: id, publishedRevision: 4, topicId: "outcome_topic", tiers: [{ uid: "s", position: 0, ...TIER }], items: [{ uid: "a", tierUid: "s", position: 0, title: "Alien", imageUrl: null }] };
+    assert.equal((await call(author, "PUT", "/boards/outcome-board", board)).status, 200);
+    const { publishedRevision: _revision, topicId: _topic, ...unaware } = board;
+    const kept = await call(author, "PUT", "/boards/outcome-board", { ...unaware, title: "Outcome films, renamed", basedOn: 1 });
+    assert.equal(kept.status, 200, JSON.stringify(kept.body));
+    const read = (await call(author, "GET", "/boards/outcome-board")).body;
+    assert.deepEqual([read.publishedRevision, read.topicId, read.title], [4, "outcome_topic", "Outcome films, renamed"]);
+  });
+
+  it("updates a list of 2000 cards in one press, and answers it unchanged quickly (Danylo, 14.12.2026)", async () => {
+    const author = await newAuthor("big");
+    const items = Array.from({ length: 2000 }, (_unused, at) => ({ title: `Card ${at}`, tierIndex: at % 2 }));
+    const body = { title: "Two thousand cards", category: "film_tv", tiers: [TIER, { ...TIER, label: "A" }], items };
+    const published = await call(author, "POST", "/lists", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    const timed = async (sent: object) => {
+      const started = Date.now();
+      const answer = await call(author, "POST", `/lists/${id}`, sent);
+      return { ...answer, ms: Date.now() - started };
+    };
+    const same = await timed({ ...body, baseRevision: 1, updateKey: "big-same-press" });
+    assert.deepEqual([same.status, same.body.outcome], [200, "unchanged"]);
+    const changed = await timed({ ...body, items: items.map((item, at) => (at === 1999 ? { ...item, title: "Card last" } : item)), baseRevision: 1, updateKey: "big-change-press" });
+    assert.deepEqual([changed.status, changed.body.outcome, changed.body.revision], [200, "updated", 2]);
+    const old = await timed({ ...body, baseRevision: 1, updateKey: "big-old-press" });
+    assert.deepEqual([old.status, old.body.outcome, (old.body.published as { items: unknown[] }).items.length], [409, "conflict", 2000]);
+    console.log(`2000 cards: unchanged ${same.ms} ms, updated ${changed.ms} ms, conflict ${old.ms} ms`);
+    assert.ok(same.ms < 5000 && changed.ms < 15000 && old.ms < 5000, `unchanged ${same.ms}, updated ${changed.ms}, conflict ${old.ms} ms`);
+  });
+
   it("keeps a list hidden by a report that came while its author's Update was on its way (QA Д2, 03.12.2026)", async () => {
     const author = (await passwordAccount((await identity("signUp", {})).idToken, `hide-race-${Date.now().toString(36)}@e2e.test`)).idToken;
     const body = { title: "Hidden during the Update", category: "film_tv", tiers: [TIER], items: [{ title: "Card", tierIndex: 0 }] };
@@ -1125,7 +1213,7 @@ describe("the proxy under the demo emulators", () => {
     // A decoy does not spend the hold: the next one is held too, until staff decide.
     const third = await call(author, "POST", "/lists", { ...body, boardUid: `third-${Date.now().toString(36)}` });
     assert.equal((await lists.doc(String(third.body.id)).get()).get("underReview"), true);
-    assert.equal((await call(author, "POST", `/lists/${visible.body.id}`, body)).status, 200);
+    assert.equal((await call(author, "POST", `/lists/${visible.body.id}`, { ...body, baseRevision: visible.body.revision })).status, 200);
     assert.equal((await lists.doc(String(visible.body.id)).get()).get("underReview"), true);
     assert.equal((await call(owner, "POST", `/lists/${first.body.id}/dismiss`, {})).status, 204);
     const fourth = await call(author, "POST", "/lists", { ...body, boardUid: `fourth-${Date.now().toString(36)}` });
@@ -1164,16 +1252,19 @@ describe("the proxy under the demo emulators", () => {
       topicId: { from: null, to: topic.id },
     });
 
-    // The move moved the list's revision: the author's copy from before it is refused, and nothing is written.
-    const stale = await call(author, "POST", `/lists/${id}`, { ...body, category: "games", baseRevision: 1 });
-    assert.deepEqual([stale.status, stale.body.code, stale.body.revision], [409, "LIST_CHANGED", 2]);
-    assert.equal((await lists.doc(id).get()).get("category"), topic.section);
-    assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, baseRevision: 2 }), { status: 200, body: { id, topicId: topic.id, underReview: false, revision: 3 } });
+    // The move is not the author's content (14.12.2026): their board from before it, with the place it had, is the
+    // list as it is now, base 1 or 2, and nothing is written; the move holds.
+    for (const baseRevision of [1, 2]) {
+      assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, baseRevision }), { status: 200, body: { id, topicId: topic.id, underReview: false, revision: 2, outcome: "unchanged" } });
+    }
     const kept = await lists.doc(id).get();
     assert.equal(kept.get("category"), topic.section);
     assert.equal(kept.get("topicId"), topic.id);
+    // A card added on the board from before the move: written, the move kept.
+    const added = await call(author, "POST", `/lists/${id}`, { ...body, items: [...body.items, { title: "Card 2", tierIndex: 0 }], baseRevision: 1 });
+    assert.deepEqual([added.status, added.body.outcome, added.body.topicId, added.body.revision], [200, "updated", topic.id, 3]);
 
-    assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, category: "games" }), { status: 200, body: { id, topicId: null, underReview: false, revision: 4 } });
+    assert.deepEqual(await call(author, "POST", `/lists/${id}`, { ...body, category: "games", baseRevision: 3 }), { status: 200, body: { id, topicId: null, underReview: false, revision: 4, outcome: "updated" } });
     const chosen = await lists.doc(id).get();
     assert.equal(chosen.get("category"), "games");
     assert.equal(chosen.get("topicId"), null);
@@ -1193,9 +1284,9 @@ describe("the proxy under the demo emulators", () => {
     const feed = (await call(owner, "GET", "/lists/editorial")).body.lists as { id: string; listSource?: unknown }[];
     assert.deepEqual(feed.find((one) => one.id === id)?.listSource, listSource);
     // An edit that leaves it out keeps it; null takes it away.
-    assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, title: "Fruit ranked on a stream, again" })).status, 200);
+    assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, title: "Fruit ranked on a stream, again", baseRevision: 1 })).status, 200);
     assert.deepEqual((await call(owner, "GET", `/lists/${id}`)).body.listSource, listSource);
-    assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, listSource: null })).status, 200);
+    assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, listSource: null, baseRevision: 2 })).status, 200);
     assert.equal("listSource" in (await call(owner, "GET", `/lists/${id}`)).body, false);
     // A house cover credited to its title's catalogue page, as a topic's picture can be.
     const credited = await call(owner, "POST", "/lists/editorial", {
@@ -1237,12 +1328,14 @@ describe("the proxy under the demo emulators", () => {
     const saved = await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, title: "Revision house smoke, edited", baseRevision: 2 });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal(saved.body.revision, 3);
-    // New translations move it as well; a client that does not say what it read is written as before.
+    // New translations move it as well; since 14.12.2026 a client that does not say what it read is shown the list.
     assert.equal((await call(owner, "PUT", `/lists/editorial/${id}/translations`, { translations: { ru: { Card: "Карточка" } } })).status, 200);
     assert.equal((await call(owner, "GET", `/lists/${id}`)).body.revision, 4);
     assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, baseRevision: 3 })).body.code, "LIST_CHANGED");
     const legacy = await call(owner, "PUT", `/lists/editorial/${id}`, body);
-    assert.deepEqual([legacy.status, legacy.body.revision], [200, 5]);
+    assert.deepEqual([legacy.status, legacy.body.outcome, legacy.body.revision], [409, "baseUnknown", 4]);
+    const replaced = await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, baseRevision: legacy.body.revision });
+    assert.deepEqual([replaced.status, replaced.body.revision], [200, 5]);
   });
 
   it("answers every catalogue empty, with no keys", async () => {

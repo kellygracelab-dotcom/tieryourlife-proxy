@@ -69,7 +69,7 @@ describe(`new-public-list HTTP quota (${limit === null ? "default OFF" : `demo N
       assert.equal(full.status, 409); assert.equal(full.body.code, "TOO_MANY_LISTS");
       assert.equal(full.body.retryAt, undefined); assert.equal(full.retryAfter, null);
       assert.equal((await call(person.token, "POST", "/lists", body)).body.id, first.body.id);
-      assert.equal((await call(person.token, "POST", `/lists/${first.body.id}`, { ...body, title: "Updated" })).status, 200);
+      assert.equal((await call(person.token, "POST", `/lists/${first.body.id}`, { ...body, title: "Updated", baseRevision: 1 })).status, 200);
       assert.equal((await call(person.token, "DELETE", `/lists/${ids[0]}`)).status, 204);
       assert.equal((await call(person.token, "POST", "/lists", draft())).status, 201);
       assert.equal(await events(person.uid), undefined);
@@ -104,7 +104,7 @@ describe(`new-public-list HTTP quota (${limit === null ? "default OFF" : `demo N
       assert.ok(Number(full.retryAfter) > 0);
       const retry = await call(person.token, "POST", "/lists", body);
       assert.deepEqual(retry, { status: 200, body: { id: first.body.id, topicId: null, existing: true, revision: 1 } });
-      assert.equal((await call(person.token, "POST", `/lists/${first.body.id}`, { ...body, title: "Updated" })).status, 200);
+      assert.equal((await call(person.token, "POST", `/lists/${first.body.id}`, { ...body, title: "Updated", baseRevision: 1 })).status, 200);
       assert.deepEqual(await events(person.uid), history);
       assert.equal((await call(person.token, "DELETE", `/lists/${first.body.id}`)).status, 204);
       assert.equal((await call(person.token, "POST", "/lists", body)).status, 409);

@@ -100,6 +100,7 @@ import {
   edgesMarkedIn,
   sourcesInNames,
   publishedNamesIn,
+  ownCopiesCurrent,
 } from "./publishedPictures";
 import {
   checkedFace,
@@ -285,7 +286,8 @@ import { countableSearch } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, revisionOf } from "./listRevision";
+import { contentRevisionOf, contentWritten, keptContentRevision, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
+import { sameByMeaning } from "./sameList";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
@@ -3337,12 +3339,16 @@ async function publish(
     response.status(400).json({ error: "Which revision was this list read at?", code: "INVALID", detail: "baseRevision" });
     return;
   }
+  // One per press of Update (14.12.2026): the same press sent again after a lost answer is answered as before.
+  const updateKey = readUpdateKey(body);
+  if (updateKey === "invalid") {
+    response.status(400).json({ error: "updateKey is 8 to 100 letters, digits, - or _", code: "INVALID", detail: "updateKey" });
+    return;
+  }
   // What was sent, so the same Update sent again after a lost answer is known (26.11.2026).
   const sentKey = createHash("sha256").update(JSON.stringify(body ?? null)).digest("hex");
-  if (previous !== null && staleForAuthor(baseRevision, previous, refusedBefore)) {
-    if (existingId !== null && sameUpdateAgain(previous, baseRevision, sentKey)) return updatedAlready(response, existingId, previous, pendingBefore !== null);
-    return listChanged(response, revisionOf(previous));
-  }
+  const again = existingId === null ? null : updatedBefore(previous, updateKey, sentKey);
+  if (again !== null && existingId !== null && previous !== null) return updatedAlready(response, existingId, previous, pendingBefore !== null, again);
 
   const decision = decidePublish({
     body,
@@ -3432,6 +3438,49 @@ async function publish(
   const target = existingId ?? collection.doc().id;
   const nameSuffix = `_p_${randomUUID()}`;
   const pictureTools = realOutsideTools(identity.uid);
+
+  // A board from before the list's pictures moved still shows their old addresses: the same cards, at the new ones.
+  // Its cover and collage too (14.12.2026): the picture refresh no longer moves the base an author edits from.
+  const moved = currentAddresses(previous?.items ?? []);
+  for (const item of decision.draft.items) {
+    const now = item.imageUrl === null ? undefined : moved.get(item.imageUrl);
+    if (now !== undefined) item.imageUrl = now;
+  }
+  if (decision.draft.coverImageUrl !== null) decision.draft.coverImageUrl = moved.get(decision.draft.coverImageUrl) ?? decision.draft.coverImageUrl;
+  decision.draft.coverImageUrls = decision.draft.coverImageUrls.map((url) => moved.get(url) ?? url);
+
+  // What this Update is to the list its author sees (14.12.2026, Danylo: one press, no false "changed elsewhere"):
+  // the same by meaning is answered "unchanged" and writes nothing, whatever the client knew; otherwise it is
+  // written only over the version it was edited from, and an author who did not know that version, or edited an
+  // older one, is shown the list as it is now, to compare. A waiting Update counts as the list (`asAuthorSees`).
+  if (existingId !== null && previous !== null && approved !== null) {
+    const placement = {
+      category: attachment.kind === "none" ? implied?.category ?? section.category : attachment.category,
+      proposedSection: attachment.kind === "none" && implied === null ? section.proposedSection ?? null : null,
+      // A topic proposed now is never the one the list has.
+      topicId: attachment.kind === "attach" ? attachment.topic.id : attachment.kind === "create" ? "\u0000new" : implied?.topicId ?? null,
+    };
+    const ownCopiesNow = committedOwnCopies(existingId, picturesWanted(decision.draft), [...imagesOf(previous), previous.coverImageUrl ?? null, ...(previous.previewImages ?? [])], pictureTools.bucket);
+    const houseExtras = byline.speaker !== null && (
+      decision.draft.items.some((item) => item.sent?.manual !== undefined) || source.coverAttribution !== undefined || source.listSource !== undefined
+    );
+    const sent = {
+      draft: decision.draft,
+      placement,
+      anonymous: byline.speaker !== null || anonymityAfter(decision.draft.anonymous, previous),
+      authorName: byline.name,
+      ownCopies: ownCopiesNow,
+      houseExtras,
+    };
+    // The author's own photographs compared by their copies are the same only while the copy is of the version in their folder.
+    const used = new Map([...ownCopiesNow].filter(([id]) => decision.draft.items.some((item) => item.pictureId === id && item.imageUrl === null) || (decision.draft.coverPictureId === id && decision.draft.coverImageUrl === null)));
+    if (sameByMeaning(sent, previous, moved) && (used.size === 0 || await ownCopiesCurrent(identity.uid, used))) {
+      return unchangedUpdate(response, existingId, approved, previous, pendingBefore !== null);
+    }
+    if (baseRevision === null) return listDiffers(response, "baseUnknown", existingId, previous, approved, identity);
+    if (staleForAuthor(baseRevision, previous, refusedBefore)) return listDiffers(response, "conflict", existingId, previous, approved, identity);
+  }
+
   const outsideUrls = outsideAddressesIn(settle(decision.draft, new Map()), target, pictureTools.bucket);
   if (outsideUrls.length > MAX_OUTSIDE_PICTURES_PER_LIST) {
     refuse(response, { ok: false, reason: "too_large", detail: "Too many pictures from other sites" });
@@ -3456,13 +3505,6 @@ async function publish(
     previewImages: previous.previewImages ?? [],
   };
   const committed = previousPictures === null ? new Map<string, string>() : committedOutsideCopies(previousPictures, outsideUrls, `published/${target}/`, pictureTools.bucket);
-
-  // A board from before the list's pictures moved still shows their old addresses: the same cards, at the new ones.
-  const moved = currentAddresses(previous?.items ?? []);
-  for (const item of decision.draft.items) {
-    const now = item.imageUrl === null ? undefined : moved.get(item.imageUrl);
-    if (now !== undefined) item.imageUrl = now;
-  }
 
   // Each card's attribution, and copies of the catalogue pictures we may keep.
   const before = attributionsByPicture(previous?.items);
@@ -3747,7 +3789,7 @@ async function publish(
     }
     let revision = 0;
     // The same Update, written by its first sending: its answer is given again.
-    const writtenBefore: { stored: StoredList | null; waiting: boolean } = { stored: null, waiting: false };
+    const writtenBefore: { stored: StoredList | null; waiting: boolean; revision: number } = { stored: null, waiting: false, revision: 0 };
     const earlier = await db.runTransaction(async (transaction) => {
       // An erasure that began since the sign-in was checked: nothing of this account is written now.
       if (await erasedWithin(transaction, identity.uid)) return ACCOUNT_ERASED;
@@ -3765,13 +3807,16 @@ async function publish(
       const pendingNow = pendingRef === null ? null : readPendingUpdate((await transaction.get(pendingRef)).data());
       const refusedNow = readRefusedMark(current?.updateRefused);
       const seenNow = current ? asAuthorSees(current, pendingNow) : current;
-      if (existingId && staleForAuthor(baseRevision, seenNow, refusedNow)) {
-        if (seenNow && sameUpdateAgain(seenNow, baseRevision, sentKey)) {
+      if (existingId && seenNow) {
+        const writtenAt = updatedBefore(seenNow, updateKey, sentKey);
+        if (writtenAt !== null) {
           writtenBefore.stored = seenNow as StoredList;
           writtenBefore.waiting = pendingNow !== null;
+          writtenBefore.revision = writtenAt;
           return UPDATED_ALREADY;
         }
-        return { changed: revisionOf(seenNow) };
+        // Written since this request read it: the author is shown it, as when the list was older to begin with.
+        if (baseRevision === null || staleForAuthor(baseRevision, seenNow, refusedNow)) return { changed: seenNow as StoredList, approvedNow: current as StoredList };
       }
       if (existingId && JSON.stringify(current?.updatedAt ?? null) !== JSON.stringify(approved?.updatedAt ?? null)) return PUBLICATION_CHANGED;
       if (existingId && revisionOf(current) !== revisionOf(approved)) return PUBLICATION_CHANGED;
@@ -3797,6 +3842,7 @@ async function publish(
         ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
         sentKey,
+        ...(existingId && updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision) } : {}),
         // Hidden since this request first read the list (a weighty report, staff): it stays hidden. Before, the
         // flag read before the transaction was written back over the hiding (QA Д2, 03.12.2026).
         ...(current?.underReview === true ? { underReview: true } : {}),
@@ -3881,7 +3927,11 @@ async function publish(
       }
       if (pendingWrite !== null && existingId && pendingRef !== null) {
         transaction.set(pendingRef, pendingWrite);
-        transaction.set(collection.doc(existingId), { pendingUpdate: { revision, at: FieldValue.serverTimestamp() }, updateRefused: FieldValue.delete() }, { merge: true });
+        transaction.set(collection.doc(existingId), {
+          pendingUpdate: { revision, at: FieldValue.serverTimestamp() },
+          updateRefused: FieldValue.delete(),
+          ...(updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision) } : {}),
+        }, { merge: true });
         return null;
       }
       // A clean Update replaces one that waited.
@@ -3915,12 +3965,12 @@ async function publish(
       return null;
     }
     if (earlier === UPDATED_ALREADY) {
-      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting);
-      else listChanged(response, revisionOf(writtenBefore.stored ?? undefined));
+      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting, writtenBefore.revision);
       return null;
     }
     if (earlier !== null && typeof earlier === "object" && "changed" in earlier) {
-      listChanged(response, (earlier as { changed: number }).changed);
+      const { changed, approvedNow } = earlier as { changed: StoredList; approvedNow: StoredList };
+      if (existingId !== null) listDiffers(response, baseRevision === null ? "baseUnknown" : "conflict", existingId, changed, approvedNow, identity);
       return null;
     }
     if (earlier === PUBLISHED_TOO_HEAVY) {
@@ -4024,7 +4074,7 @@ async function publish(
   // One line per publication, no names: where its time went.
   console.log(`Publish timing ${JSON.stringify({ kind: existingId ? "update" : "new", own: picturesWanted(decision.draft).length, outside: outsideUrls.length, catalogue: catalogueUrls.length, ...clock.stages(), ...stored.adoption })}`);
   if (existingId) {
-    response.status(200).json({ id: existingId, topicId, underReview: document.underReview, revision, ...dropped, ...(previous !== null && awaitsApproval(previous) ? { awaitingApproval: true } : {}) });
+    response.status(200).json({ id: existingId, topicId, underReview: document.underReview, revision, outcome: "updated", ...dropped, ...(previous !== null && awaitsApproval(previous) ? { awaitingApproval: true } : {}) });
     return;
   }
   if (waits) noteCommunityReview("approval", target);
@@ -4046,18 +4096,43 @@ function wikimediaNotReady(response: Response, code: "SOURCE_BUSY" | "PICTURES_N
 const HOUSE_PICTURE_RETRY_MS = 60_000;
 const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist"]);
 
-/** Whether [stored] is the revision that this very Update ([sentKey], read at [baseRevision]) wrote. */
-function sameUpdateAgain(stored: { revision?: unknown; contentRevision?: unknown; sentKey?: unknown }, baseRevision: number | null, sentKey: string): boolean {
-  // The content's revision: pictures copied after the first sending do not make it another Update.
-  return baseRevision !== null && stored.sentKey === sentKey && contentRevisionOf(stored) === baseRevision + 1;
+/**
+ * The answer the Update already written gave: sent again after a lost answer, it is not refused as stale.
+ * [waiting]: it was held for staff, and still is. [writtenAt]: the revision it wrote; the list's own when only
+ * its pictures' addresses moved since, which leaves the content that Update's.
+ */
+function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number): void {
+  const revision = writtenAt >= contentRevisionOf(stored) ? revisionOf(stored) : writtenAt;
+  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
+}
+
+/** An Update that says what the list already says ([seen], as its author sees it): nothing was written. */
+function unchangedUpdate(response: Response, id: string, approved: StoredList, seen: StoredList, waiting: boolean): void {
+  response.status(200).json({
+    id,
+    topicId: seen.topicId ?? null,
+    underReview: approved.underReview === true,
+    revision: revisionOf(seen),
+    outcome: "unchanged",
+    ...(awaitsApproval(approved) ? { awaitingApproval: true } : {}),
+    ...(waiting ? { updateUnderReview: true } : {}),
+  });
 }
 
 /**
- * The answer the Update already written gave: sent again after a lost answer, it is not refused as stale.
- * [waiting]: it was held for staff, and still is.
+ * An Update that says something else than the list, edited from an older version of it ("conflict") or from one
+ * the client does not know ("baseUnknown"): nothing was written, and the author is shown the list as they see it
+ * now (a waiting Update over it), as `GET /lists/{id}` gives it them, to compare with theirs.
  */
-function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean): void {
-  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision: revisionOf(stored), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
+function listDiffers(response: Response, outcome: "conflict" | "baseUnknown", id: string, seen: StoredList, approved: StoredList, reader: Identity): void {
+  response.setHeader("Cache-Control", "no-store");
+  response.status(409).json({
+    error: "The list changed since it was opened. Load it again.",
+    code: "LIST_CHANGED",
+    outcome,
+    revision: revisionOf(seen),
+    published: { ...detailOf(id, seen, reader, null), ...authorMarks(approved) },
+  });
 }
 
 /** The cards' picture addresses of a stored list, one per card (null for none). */
@@ -4101,12 +4176,7 @@ async function answerHeldUpdate(response: Response, held: {
   if (failed) throw failed.reason;
   noteCommunityReview("update", held.listId);
   console.log(`Publish timing ${JSON.stringify({ kind: "held", ...held.stages() })}`);
-  response.status(200).json({ id: held.listId, topicId: held.topicId, underReview: held.underReview, revision: held.revision, ...held.dropped, updateUnderReview: true });
-}
-
-/** A replacement read at an older revision than the list now has: nothing was written. */
-function listChanged(response: Response, revision: number): void {
-  response.status(409).json({ error: "The list changed since it was opened. Load it again.", code: "LIST_CHANGED", revision });
+  response.status(200).json({ id: held.listId, topicId: held.topicId, underReview: held.underReview, revision: held.revision, outcome: "updated", ...held.dropped, updateUnderReview: true });
 }
 
 const TOO_MANY_LISTS = "too_many_lists";
@@ -5904,7 +5974,8 @@ async function moveList(response: Response, identity: Identity, listId: string, 
       { category: stored.category, topicId: from },
       { category: update.category, topicId: update.topicId },
     );
-    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...contentWritten() });
+    // Not its author's content (14.12.2026): an Update from before the move keeps it by `movedByStaff`, so it is not old.
+    transaction.update(ref, { ...update, movedByStaff: movedByStaff ?? FieldValue.delete(), revision: revisionOf(stored) + 1, ...keptContentRevision(stored) });
     const change = changedFields(stored as unknown as Record<string, unknown>, update);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.move", `${PUBLISHED}/${listId}`, change.before, change.after));
     if (from !== null && from !== update.topicId) {

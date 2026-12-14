@@ -183,7 +183,7 @@ describe("ranking choices and authoritative publication under the demo emulators
     assert.equal(created.status, 201, JSON.stringify(created));
     await db.collection("publishedLists").doc(String(created.body.id)).update({ basedOn: { id: original, title: "Ranking source", authorUid: "", authorName: "" } });
     assert.equal(((await call(reader, "GET", `/lists/${created.body.id}`)).body.basedOn as { id: string }).id, original);
-    const replaced = await call(reader, "POST", `/lists/${created.body.id}`, draft());
+    const replaced = await call(reader, "POST", `/lists/${created.body.id}`, { ...draft(), baseRevision: Number((await call(reader, "GET", `/lists/${created.body.id}`)).body.revision) });
     assert.equal(replaced.status, 200); assert.equal(replaced.body.id, created.body.id); assert.equal(replaced.body.ranking, undefined);
   });
 
@@ -205,7 +205,7 @@ describe("ranking choices and authoritative publication under the demo emulators
 
   it("checks source versions on both publication routes and keeps legacy occurrence mapping readable", async () => {
     const stale = version;
-    const changed = await call(author, "POST", `/lists/${original}`, { ...draft(), title: "Source version changed" });
+    const changed = await call(author, "POST", `/lists/${original}`, { ...draft(), title: "Source version changed", baseRevision: Number((await call(author, "GET", `/lists/${original}`)).body.revision) });
     assert.equal(changed.status, 200, JSON.stringify(changed));
     for (const path of ["/lists", "/lists/classify"]) {
       const answer = await call(reader, "POST", path, { ...draft(), sourceVersion: stale });
