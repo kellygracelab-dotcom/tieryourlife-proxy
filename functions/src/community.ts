@@ -731,6 +731,15 @@ function staffPickShown(data: StoredList): boolean {
   return data.staffPick === true && !isHouse(data) && data.offHome !== true;
 }
 
+/**
+ * The list's place in the home page's Popular as the admin shows it: none while it is kept off the home page.
+ * The stored `popularPlace` of such a list is the place it would take there (`scorePopular`), so taking the
+ * mark off shows its place again at once, not after the night's run (QA B1, 18.12.2026).
+ */
+function shownPlace(data: StoredList | null): number | null {
+  return data !== null && data.offHome !== true && typeof data.popularPlace === "number" ? data.popularPlace : null;
+}
+
 /** Staff's marks and the daily score as the admin shows them (never in an answer to anybody else). */
 function staffMarksOf(data: StoredList) {
   return {
@@ -740,7 +749,7 @@ function staffMarksOf(data: StoredList) {
     houseShelf: isHouse(data) && typeof data.houseShelf === "number" ? data.houseShelf : null,
     house: isHouse(data),
     popularScore: typeof data.popularScore === "number" ? data.popularScore : null,
-    popularPlace: typeof data.popularPlace === "number" ? data.popularPlace : null,
+    popularPlace: shownPlace(data),
   };
 }
 
@@ -7239,7 +7248,6 @@ async function approveList(response: Response, identity: Identity, listId: strin
         ? {
             offHome: true,
             staffPick: FieldValue.delete(),
-            popularPlace: null,
             popularKey: popularKeyOf(typeof data.popularScore === "number" ? data.popularScore : scoreOfKey(data.popularKey), { ...data, offHome: true, staffPick: false }, data.publishedAt?.toMillis?.() ?? 0),
           }
         : {};
@@ -7634,11 +7642,10 @@ async function saveMarks(response: Response, identity: Identity, listId: string,
       houseShelf: marks.houseShelf === null ? FieldValue.delete() : marks.houseShelf,
       // A Staff pick or a shelf moves the list among its equals at once; the score waits for the night.
       popularKey: popularKeyOf(score, kept, data.publishedAt?.toMillis?.() ?? 0),
-      ...(marks.offHome ? { popularPlace: null } : {}),
     };
     transaction.update(ref, write);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.mark", `${PUBLISHED}/${listId}`, { ...before }, { ...marks }));
-    return { data: { ...kept, popularKey: write.popularKey as string, ...(marks.offHome ? { popularPlace: null } : {}) } as StoredList };
+    return { data: { ...kept, popularKey: write.popularKey as string } as StoredList };
   });
   if ("missing" in outcome) return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
   if ("refused" in outcome) {
@@ -7745,7 +7752,7 @@ async function readListStats(response: Response, identity: Identity, query: Reco
   const rows = [...ids].flatMap((id) => {
     const data = lists.get(id) ?? null;
     const days = daysById.get(id) ?? new Map();
-    const figures = figuresRow(days, window, data?.popularPlace ?? null);
+    const figures = figuresRow(days, window, shownPlace(data));
     // A withdrawn list is a row only while it has figures in the period.
     if (data === null && figures.opened + figures.took + figures.rankings === 0) return [];
     const house = data !== null && isHouse(data);
@@ -7849,7 +7856,7 @@ async function readOneListStats(response: Response, identity: Identity, listId: 
     ...staffRowOf(listId, data, identity),
     period: { from: window.from, to: window.to, todayIsPartial: window.to === today },
     previousPeriod: window.previous,
-    ...figuresRow(days, window, data?.popularPlace ?? null),
+    ...figuresRow(days, window, shownPlace(data)),
     days: daysFrom(chartFrom, today).map((day) => {
       const figures = days.get(day) ?? {};
       return {
@@ -7931,6 +7938,12 @@ export async function runPopularScore(nowMs: number): Promise<Record<string, unk
   });
   const placed = scored.filter((one) => inFeeds(one.data) && one.data.offHome !== true).sort((left, right) => (left.key < right.key ? 1 : left.key > right.key ? -1 : left.id.localeCompare(right.id)));
   const placeOf = new Map(placed.map((one, index) => [one.id, index + 1]));
+  // A list kept off the home page keeps the place it would take there, shown again once the mark comes off (QA B1).
+  const before = (left: { id: string; key: string }, right: { id: string; key: string }) => left.key > right.key || (left.key === right.key && left.id.localeCompare(right.id) < 0);
+  for (const one of scored) {
+    if (!inFeeds(one.data) || one.data.offHome !== true) continue;
+    placeOf.set(one.id, placed.filter((other) => before(other, one)).length + 1);
+  }
   const featured = new Set(onTopIds(top, nowMs, (id) => lists.get(id)));
   const inNew = new Set(fresh.slice(0, NEW_SHOWN).map((one) => one.doc.id));
 
@@ -7955,7 +7968,8 @@ export async function runPopularScore(nowMs: number): Promise<Record<string, unk
       });
     }
     const marks = placeMarks(today, inNew.has(one.id), featured.has(one.id));
-    const day = { ...(((marks?.d as Record<string, Record<string, unknown>> | undefined)?.[today]) ?? {}), ...(place === null ? {} : { place }) };
+    const shown = one.data.offHome === true ? null : place;
+    const day = { ...(((marks?.d as Record<string, Record<string, unknown>> | undefined)?.[today]) ?? {}), ...(shown === null ? {} : { place: shown }) };
     if (Object.keys(day).length > 0) writer.set(db.collection(LIST_STATS).doc(one.id), { listId: one.id, d: { [today]: day } }, { merge: true }).catch(() => undefined);
   }
   await writer.close();

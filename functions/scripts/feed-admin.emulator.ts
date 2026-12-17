@@ -287,6 +287,22 @@ describe("the Community tab (17.12.2026)", () => {
     assert.equal(days.length, 90);
     assert.deepEqual([days.at(-1)?.day, days.at(-1)?.opened, days.at(-2)?.opened], [today, 3, 40]);
     assert.equal(days.at(-1)?.place, stored.popularPlace, "today's place is kept for the chart");
+
+    // QA B1 (18.12.2026): off the home page the place is not shown, and taking the mark off shows it again at once,
+    // also after a run while the mark was on.
+    const place = stored.popularPlace as number;
+    const placeNow = async () => (await call(moderator, "GET", `/lists/admin/list-stats/${list.id}?period=7`)).body.popularPlace;
+    const off = await call(moderator, "PUT", `/lists/admin/marks/${list.id}`, { offHome: true });
+    assert.deepEqual([off.status, off.body.popularPlace], [200, null], JSON.stringify(off.body));
+    assert.equal(await placeNow(), null);
+    const back = await call(moderator, "PUT", `/lists/admin/marks/${list.id}`, { offHome: false });
+    assert.deepEqual([back.status, back.body.popularPlace], [200, place], "Undo shows the same place");
+    assert.equal(await placeNow(), place);
+    await call(moderator, "PUT", `/lists/admin/marks/${list.id}`, { offHome: true });
+    assert.equal((await call(owner, "POST", "/lists/admin/popular/run")).status, 200);
+    assert.equal((await db.collection("publishedLists").doc(list.id).get()).get("popularPlace"), place, "a run keeps the place it would take");
+    const shownAgain = await call(moderator, "PUT", `/lists/admin/marks/${list.id}`, { offHome: false });
+    assert.equal(shownAgain.body.popularPlace, place, "shown again after a run");
     assert.equal(one.body.title, "Feed admin counted");
   });
 
