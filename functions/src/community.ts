@@ -1307,7 +1307,8 @@ let popularReady: { atMs: number; ready: boolean } | null = null;
 
 /** Whether the daily score has run once, so every list carries its key; read at most once a minute. */
 async function popularOrderReady(nowMs: number = Date.now()): Promise<boolean> {
-  if (popularReady && nowMs - popularReady.atMs < 60_000) return popularReady.ready;
+  // Under the demo emulators every time, as the feed's top: another worker's copy may be a run behind.
+  if (popularReady && nowMs - popularReady.atMs < 60_000 && !isDemoEmulator()) return popularReady.ready;
   const ready = (await getFirestore().doc(POPULAR_RUN).get()).get("ready") === true;
   popularReady = { atMs: nowMs, ready };
   return ready;
