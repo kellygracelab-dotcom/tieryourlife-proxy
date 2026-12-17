@@ -2255,6 +2255,7 @@ async function proposeSection(response: Response, identity: Identity, body: unkn
       proposerName: identity.name ?? "Anonymous",
       proposalPicture: path,
       proposalPictureUrl: tokenAddressOf(bucket, path, token),
+      ...(decision.pictureFocus ? { pictureFocus: decision.pictureFocus } : {}),
       palette,
     };
     transaction.create(db.collection(SECTIONS).doc(id), newSectionDocument(record));

@@ -755,6 +755,26 @@ describe("the proxy under the demo emulators", () => {
     assert.deepEqual([bare.status, bare.body.pictureUrl, bare.body.pictureAttribution], [200, null, undefined]);
   });
 
+  it("takes a proposed section's picture in any shape at least 960 x 600, with the part that shows (17.12.2026)", async () => {
+    const author = await newAuthor("proposal-shape");
+    const uid = String(JSON.parse(Buffer.from(author.split(".")[1]!, "base64url").toString()).user_id);
+    const bucket = getStorage(initializeApp({ projectId: PROJECT }, "smoke-proposal-shape")).bucket(`${PROJECT}.appspot.com`);
+    const upload = async (width: number, height: number) => {
+      const pictureId = `proposal-${width}x${height}-${Date.now().toString(36)}`;
+      await bucket.file(`users/${uid}/pictures/${pictureId}`).save(blankPng(width, height), { contentType: "image/png", resumable: false });
+      return pictureId;
+    };
+    const name = `Square bites ${Date.now().toString(36)}`;
+    const focus = { x: 0.3, y: 0.7, zoom: 1.5 };
+    const low = await call(author, "POST", "/lists/sections/proposals", { name, fileUnder: "food", pictureId: await upload(1200, 599) });
+    assert.deepEqual([low.status, low.body.code, low.body.detail], [400, "BAD_PICTURE", "too_small"], JSON.stringify(low.body));
+    const outOfRange = await call(author, "POST", "/lists/sections/proposals", { name, fileUnder: "food", pictureId: await upload(1200, 1200), pictureFocus: { x: 2, y: 0.5 } });
+    assert.deepEqual([outOfRange.status, outOfRange.body.code, outOfRange.body.detail], [400, "INVALID", "pictureFocus"], JSON.stringify(outOfRange.body));
+    const square = await call(author, "POST", "/lists/sections/proposals", { name, fileUnder: "food", pictureId: await upload(1200, 1200), pictureFocus: focus });
+    assert.equal(square.status, 201, JSON.stringify(square.body));
+    assert.deepEqual(square.body.pictureFocus, focus);
+  });
+
   it("keeps a board's star for every device, an old writer and a device behind included (23.11.2026)", async () => {
     const author = await newAuthor("star");
     const board = { title: "Starred board", fingerprint: "star-1", tiers: [{ ...TIER, uid: "tier-1", position: 0 }], items: [] };
