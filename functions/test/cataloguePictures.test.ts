@@ -306,6 +306,18 @@ describe("cards at publication", () => {
     assert.equal(previous.get(PHOTO)?.originalUrl, PHOTO);
   });
 
+  it("keep the page a copied photo was found on when it comes back by its address, not its id (17.12.2026)", () => {
+    const own = addressOf(BUCKET, `published/${LIST}/Xy12AbCdEf34GhIjKl56_p_0f8fad5b-d9cb-469f-a165-70867728950e`);
+    const page = "https://genius.com/artists/Mayot";
+    const previous = attributionsByPicture([{ imageUrl: own, attribution: { source: "web", link: page } }]);
+    const [kept] = attributionsOf([{ imageUrl: own, previous: previous.get(own) }], new Map());
+    assert.deepEqual(kept, { source: "web", link: page });
+    // A new page sent with the photo's id still wins; a copy that had none gets none.
+    const [sent] = attributionsOf([{ imageUrl: own, previous: previous.get(own), sent: { web: true, link: "https://genius.com/artists/Mayot-2" } }], new Map());
+    assert.equal(sent?.link, "https://genius.com/artists/Mayot-2");
+    assert.equal(attributionsOf([{ imageUrl: own }], new Map())[0], null);
+  });
+
   it("point at the copies made, cover and collage too, and keep the catalogue address beside", () => {
     const copy = copyOf(LIST, PHOTO);
     const list = withCatalogueCopies({
