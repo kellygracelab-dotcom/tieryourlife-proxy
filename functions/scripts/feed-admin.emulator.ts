@@ -2,7 +2,8 @@
  * The Community tab (17.12.2026, Marketing's decision `_coordination/marketing-feed-curation-2026-12-17/DECISION.md`)
  * end to end under the demo emulators: «Remove from New», «Keep off the home page» (by staff, at approval, by the
  * words of an adult topic), Staff pick, a house list's shelf, counting openings, takes and the daily Popular score,
- * the list statistics, the pictures' check, and who may do what. Only test accounts and lists made here.
+ * the list statistics, the pictures' check, and who may do what; and staff's translations and cover of a person's
+ * list (17.12.2026). Only test accounts and lists made here.
  */
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -287,6 +288,59 @@ describe("the Community tab (17.12.2026)", () => {
     assert.deepEqual([days.at(-1)?.day, days.at(-1)?.opened, days.at(-2)?.opened], [today, 3, 40]);
     assert.equal(days.at(-1)?.place, stored.popularPlace, "today's place is kept for the chart");
     assert.equal(one.body.title, "Feed admin counted");
+  });
+
+  it("translates a person's list and gives it a cover as staff, and the author's Updates keep both (17.12.2026)", async () => {
+    const lists = db.collection("publishedLists");
+    const TIGER = "https://commons.wikimedia.org/wiki/File:Bengal_tiger_(Panthera_tigris_tigris)_female_3.jpg";
+    const credit = { author: "Charles J. Sharp", license: "CC BY-SA 4.0", link: TIGER };
+    const { coverImageUrl: _own, ...noCover } = fullList("Самые крутые звери", "film_tv", "Зверь");
+    const list = await publish(author, noCover);
+    const stored = async () => (await lists.doc(list.id).get()).data()!;
+    const first = await stored();
+    const stamp = (first.updatedAt as Timestamp).toMillis();
+    const base = first.revision as number;
+
+    // Translations, English among them; staff's alone.
+    const words = { en: { "Самые крутые звери": "The coolest beasts", "Зверь 1": "Beast 1" }, uk: { "Самые крутые звери": "Найкрутіші звірі" } };
+    assert.equal((await call(author, "PUT", `/lists/editorial/${list.id}/translations`, { translations: words })).status, 403);
+    const translated = await call(moderator, "PUT", `/lists/editorial/${list.id}/translations`, { translations: words });
+    assert.deepEqual([translated.status, translated.body.dropped], [200, 0], JSON.stringify(translated.body));
+    const read = (await call(reader, "GET", `/lists/${list.id}`)).body;
+    assert.deepEqual([read.names, (read.translations as Record<string, Record<string, string>>).en?.["Зверь 1"]], [{ en: "The coolest beasts", uk: "Найкрутіші звірі" }, "Beast 1"]);
+
+    // A cover: a Commons file kept as our copy, its focus and credit; never over the author's own, never a house list's.
+    const covered = await call(moderator, "PUT", `/lists/editorial/${list.id}/cover`, { imageUrl: TIGER, coverFocus: { x: 0.5, y: 0.58, zoom: 1 }, coverAttribution: credit });
+    assert.equal(covered.status, 200, JSON.stringify(covered.body));
+    assert.match(String(covered.body.coverImageUrl), new RegExp(`published%2F${list.id}%2F`));
+    const shown = (await call(reader, "GET", `/lists/${list.id}`)).body;
+    assert.deepEqual([shown.coverImageUrl, shown.coverFocus, (shown.coverAttribution as { author?: string }).author], [covered.body.coverImageUrl, { x: 0.5, y: 0.58, zoom: 1 }, "Charles J. Sharp"]);
+    assert.equal((await call(moderator, "PUT", `/lists/editorial/${list.id}/cover`, { imageUrl: "https://example.com/tiger.jpg" })).body.detail, "imageUrl: a Commons file");
+    const houseId = await houseList("Feed admin house cover");
+    assert.equal((await call(moderator, "PUT", `/lists/editorial/${houseId}/cover`, { imageUrl: TIGER, coverAttribution: credit })).body.code, "HOUSE_LIST");
+
+    // Neither moved the list's date or what its author wrote: their old base is good, the same list is «Up to date».
+    const after = await stored();
+    assert.deepEqual([(after.updatedAt as Timestamp).toMillis(), after.revision, after.contentRevision], [stamp, base + 2, base]);
+    const same = await call(author, "POST", `/lists/${list.id}`, { ...noCover, baseRevision: base, updateKey: "staff-cover-same" });
+    assert.deepEqual([same.status, same.body.outcome], [200, "unchanged"], JSON.stringify(same.body));
+
+    // An edit of theirs goes through at once and keeps staff's cover and the translations it still shows.
+    const edited = { ...noCover, items: noCover.items.map((item, at) => (at === 1 ? { ...item, title: "Зверь один" } : item)) };
+    const updated = await call(author, "POST", `/lists/${list.id}`, { ...edited, baseRevision: base, updateKey: "staff-cover-edit" });
+    assert.deepEqual([updated.status, updated.body.outcome], [200, "updated"], JSON.stringify(updated.body));
+    const kept = await stored();
+    assert.deepEqual([kept.coverImageUrl, kept.coverByStaff, kept.coverFocus], [covered.body.coverImageUrl, true, { x: 0.5, y: 0.58, zoom: 1 }]);
+    assert.deepEqual(kept.translations, { en: { "Самые крутые звери": "The coolest beasts" }, uk: { "Самые крутые звери": "Найкрутіші звірі" } });
+
+    // Their own cover comes first, and staff then leave it.
+    const own = await call(author, "POST", `/lists/${list.id}`, { ...edited, coverImageUrl: poster(3), baseRevision: kept.revision, updateKey: "staff-cover-own" });
+    assert.deepEqual([own.status, own.body.outcome], [200, "updated"], JSON.stringify(own.body));
+    const theirs = await stored();
+    assert.deepEqual([theirs.coverByStaff, theirs.coverAttribution], [undefined, undefined]);
+    assert.notEqual(theirs.coverImageUrl, covered.body.coverImageUrl);
+    assert.equal((await call(moderator, "PUT", `/lists/editorial/${list.id}/cover`, { imageUrl: TIGER, coverAttribution: credit })).body.code, "AUTHORS_COVER");
+    assert.deepEqual((await call(moderator, "PUT", `/lists/editorial/${list.id}/cover`, { imageUrl: null })).body.removed, false);
   });
 
   it("checks only a section's or topic's own picture", async () => {

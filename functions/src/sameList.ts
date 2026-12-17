@@ -22,6 +22,8 @@ export interface SeenList {
   items?: unknown;
   coverImageUrl?: unknown;
   coverFocus?: unknown;
+  /** The cover is one staff gave the list (`PUT /lists/editorial/{id}/cover`), not the author's. */
+  coverByStaff?: unknown;
   previewImages?: unknown;
   anonymous?: unknown;
   authorName?: unknown;
@@ -135,7 +137,8 @@ export function sameByMeaning(sent: SentList, seen: SeenList, moves: Moves): boo
   }
 
   const cover = sentPicture(draft.coverImageUrl, draft.coverPictureId, null, moves, sent.ownCopies);
-  const storedCover = text(seen.coverImageUrl);
+  // A cover staff gave the list is not one its author sends: an author with none of their own changed nothing.
+  const storedCover = cover === null && seen.coverByStaff === true ? null : text(seen.coverImageUrl);
   if (!samePicture(cover, storedCover === null ? null : pictureIdentity(storedCover))) return false;
   if (cover !== null && draft.coverFocus !== undefined && focusOf(draft.coverFocus) !== focusOf(seen.coverFocus)) return false;
 

@@ -7,6 +7,7 @@ import {
   EDITORIAL_UID,
   editorialByline,
   MAX_TRANSLATIONS_PER_LOCALE,
+  PERSONAL_TRANSLATION_LOCALES,
   pruneTranslations,
   searchAfterTranslations,
   titleNames,
@@ -92,6 +93,12 @@ describe("decideTranslations", () => {
     assert.deepEqual(decide({ it: { Up: "Su" } }), { ok: false, status: 400, detail: "locale:it" });
   });
 
+  it("takes English for a person's list, written in Russian or Ukrainian (17.12.2026)", () => {
+    const personal = decideTranslations({ raw: { en: { Up: "Up!" }, uk: { Up: "Вгору" } }, strings, listBytes: 1000, locales: PERSONAL_TRANSLATION_LOCALES });
+    assert.deepEqual(personal, { ok: true, translations: { en: { Up: "Up!" }, uk: { Up: "Вгору" } }, dropped: 0 });
+    assert.deepEqual(decide({ en: { Up: "Up!" } }), { ok: false, status: 400, detail: "locale:en" });
+  });
+
   it("turns away what is not a map of texts", () => {
     assert.equal(decide(null).ok, false);
     assert.equal(decide([]).ok, false);
@@ -126,6 +133,10 @@ describe("titleNames", () => {
   it("is the title in each language that names it", () => {
     const translations = { ru: { "Best Pixar Movies": "Лучшие мультфильмы Pixar", Up: "Вверх" }, de: { Up: "Oben" } };
     assert.deepEqual(titleNames("Best Pixar Movies", translations), { ru: "Лучшие мультфильмы Pixar" });
+  });
+
+  it("names a person's list in English too", () => {
+    assert.deepEqual(titleNames("Самые крутые животные", { en: { "Самые крутые животные": "The coolest animals" } }), { en: "The coolest animals" });
   });
 
   it("is empty for a list with no translations", () => {

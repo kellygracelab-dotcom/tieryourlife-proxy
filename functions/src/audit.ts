@@ -33,6 +33,7 @@ export const AUDIT_ACTIONS = [
   "list.editorial_edit",
   "list.editorial_unpublish",
   "list.editorial_translate",
+  "list.staff_cover",
   /** Not staff: an author withdrawing a list while it was out of the feed. */
   "list.withdrawn_hidden",
   /** A list waiting for approval let into the feed (src/feedApproval.ts). */
