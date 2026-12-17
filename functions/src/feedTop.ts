@@ -10,6 +10,7 @@
  */
 
 import { getFirestore } from "firebase-admin/firestore";
+import { isDemoEmulator } from "./emulator";
 
 export const FEED_TOP = "config/feedTop";
 export const FEED_TOP_MAX = 3;
@@ -65,9 +66,14 @@ export function readFeedTopBody(body: unknown, nowMs: number): FeedTopEntry[] | 
 
 let cached: { atMs: number; entries: FeedTopEntry[] } | null = null;
 
-/** The stored choice, read at most every [READ_EVERY_MS] by each copy; none when it cannot be read. */
-export async function readFeedTop(nowMs: number = Date.now()): Promise<FeedTopEntry[]> {
-  if (cached !== null && nowMs - cached.atMs < READ_EVERY_MS) return cached.entries;
+/**
+ * The stored choice, read at most every [READ_EVERY_MS] by each copy; none when it cannot be read. Under the
+ * demo emulators every time, as `feedApprovalOn` reads its switch: the emulator runs several workers and only
+ * the one that saved the choice forgets its copy, so another answered a list just pinned unmarked (main CI
+ * 17.12.2026 twice, smoke «puts the owner's top first»).
+ */
+export async function readFeedTop(nowMs: number = Date.now(), demo: boolean = isDemoEmulator()): Promise<FeedTopEntry[]> {
+  if (!demo && cached !== null && nowMs - cached.atMs < READ_EVERY_MS) return cached.entries;
   let entries: FeedTopEntry[];
   try {
     entries = storedFeedTop((await getFirestore().doc(FEED_TOP).get()).data());
