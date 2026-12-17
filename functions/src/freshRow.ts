@@ -10,8 +10,11 @@
 
 import { EDITORIAL_UID } from "./editorial";
 
-/** How far back a publication counts as new. */
-export const FRESH_DAYS = 14;
+/**
+ * How far back a publication counts as new: 30 days since 17.12.2026 (Marketing,
+ * `_coordination/marketing-feed-curation-2026-12-17/DECISION.md`), shipped with «Keep off the home page».
+ */
+export const FRESH_DAYS = 30;
 /** Publications read a page at a time, newest first; the rules below are applied to them in memory. */
 export const FRESH_READ = 60;
 /** The most pages read: the house publishes in batches, which must not push people's lists out of reach. */
@@ -32,6 +35,9 @@ export interface FreshCandidate {
   underReview?: boolean;
   /** Waiting for approval (src/feedApproval.ts): in no feed yet. */
   awaitingApproval?: boolean;
+  /** «Remove from New» and «Keep off the home page» (src/feedMarks.ts). */
+  offNew?: boolean;
+  offHome?: boolean;
   items?: unknown[];
   coverImageUrl?: string | null;
   previewImages?: string[];
@@ -39,9 +45,13 @@ export interface FreshCandidate {
 
 const isWebPicture = (value: unknown): boolean => typeof value === "string" && value.startsWith("https://");
 
-/** Whether a list may be in the row, its author's ban aside: a person's, named, in the feed, and looking like something. */
+/**
+ * Whether a list may be in the row, its author's ban aside: a person's, named, in the feed, not taken out of
+ * New or off the home page by staff, and looking like something.
+ */
 export function freshEligible(list: FreshCandidate): boolean {
   if (list.authorUid === EDITORIAL_UID || list.anonymous === true || list.underReview === true || list.awaitingApproval === true) return false;
+  if (list.offNew === true || list.offHome === true) return false;
   const items = Array.isArray(list.items) ? list.items : [];
   if (items.length < FRESH_MIN_CARDS) return false;
   const pictured = items.filter((item) => isWebPicture((item as { imageUrl?: unknown } | null)?.imageUrl)).length;

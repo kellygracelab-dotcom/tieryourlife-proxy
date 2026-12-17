@@ -12,10 +12,11 @@ import { askCommonsFully, attributionsByPicture, attributionsOf, catalogueCopyTo
 import { copySwitches } from "./pictureCopies";
 import { removeUploadedPhoto, restoreUploadedPhoto, slotAfterFace, takeDownFace, UNDO_WINDOW_MS } from "./facePhoto";
 import { onRequest } from "firebase-functions/v2/https";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { getAuth } from "firebase-admin/auth";
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { awaitsApproval, feedApprovalOn, inFeeds, noteCommunityReview, waitsOnPublish } from "./feedApproval";
 import { doPublishAfter, queuePublishAfter, type PublishAfterJob } from "./publishAfter";
@@ -26,7 +27,29 @@ import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
 import { E2E_ERASE_DURING_WRITE_MARKS, E2E_ERASED_DURING_WRITE, E2E_HIDE_DURING_WRITE_MARKS, isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { ACCOUNT_ERASED_BODY, erasedWithin, markErased, publicNameOf, requireUser, type Identity } from "./auth";
 import { rulesRefusal } from "./rulesConsent";
-import { guestReadable, guestReader, sendsNoToken } from "./guestReads";
+import { GUEST_READER_UID, guestReadable, guestReader, sendsNoToken } from "./guestReads";
+import { adultHintOf, hintTextsOf, isHouse, marksAfter, popularKeyOf, readMarkBody, scoreOf, SCORE_DAYS, scoreOfKey } from "./feedMarks";
+import {
+  backfillEstimates,
+  countOpen,
+  countRanking,
+  countTook,
+  daysOf,
+  LIST_STATS,
+  openerOf,
+  openFrom,
+  placeMarks,
+  POPULAR_BACKFILL,
+  POPULAR_RUN,
+  serviceRead,
+  sumDays,
+  sweepOpeners,
+  tookShare,
+  windowOf,
+  type DayFigures,
+  type Sums,
+} from "./listStats";
+import { checkPictures, readCheckBody } from "./pictureCheck";
 import { type Ban, type BanLength, banFrom, isBanLength, isBanned, noticeFor } from "./bans";
 import { claimListSlot } from "./publishLimit";
 import { claimPublicListQuota, decidePublicListQuota, readPublicListQuotaLimit, type PublicListQuota } from "./publicListQuota";
@@ -282,7 +305,7 @@ import { decideApproveAsTopic, decideMergeIntoTopic, mergeTopicId, nameClashOf, 
 import { adminKeeps, publishedByFor, readAdminListsQuery, readsBySection } from "./adminLists";
 import { holdStaffMoves, readMovedByStaff, recordStaffMove, stillMoved, type MovedByStaff } from "./staffMoves";
 import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search";
-import { countableSearch } from "./statsKeys";
+import { addDays, countableSearch, dayOf, daysFrom } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
@@ -549,6 +572,8 @@ interface StoredList {
   /** The author's own proposed section, which the list moves into once approved; meanwhile it sits in `category`. */
   proposedSection?: string | null;
   updatedAt?: FirebaseFirestore.Timestamp;
+  /** When the list was first published; republishing never moves it. */
+  publishedAt?: FirebaseFirestore.Timestamp;
   /** Moves with every write to what the list shows, by anyone (src/listRevision.ts). */
   revision?: number;
   /**
@@ -588,6 +613,15 @@ interface StoredList {
   boardUid?: string;
   /** Where staff moved the list from and to (src/staffMoves.ts); absent when it sits where its author put it. */
   movedByStaff?: MovedByStaff;
+  /** Staff's marks (src/feedMarks.ts, 17.12.2026); never written by a publication. */
+  offNew?: boolean;
+  offHome?: boolean;
+  staffPick?: boolean;
+  houseShelf?: number;
+  /** The daily Popular score, its place and the order Popular reads (src/feedMarks.ts). */
+  popularScore?: number;
+  popularPlace?: number | null;
+  popularKey?: string;
 }
 
 interface StoredRanking {
@@ -672,6 +706,34 @@ export function toSummary(
     takeCount: data.takeCount ?? 0,
     rankingCount: data.rankingCount ?? 0,
     basedOn: shownCredit(data.basedOn),
+    // Since 17.12.2026: the chip everybody sees; a person's list on the home page only.
+    ...(staffPickShown(data) ? { staffPick: true } : {}),
+  };
+}
+
+/**
+ * A new list's place in Popular until the next daily score: none yet, among its equals by its looks and its
+ * publication (now), so `orderBy("popularKey")` never leaves it out.
+ */
+function newPopularFields(data: StoredList): { popularScore: number; popularPlace: null; popularKey: string } {
+  return { popularScore: 0, popularPlace: null, popularKey: popularKeyOf(0, data, Date.now()) };
+}
+
+/** Whether a list carries the Staff pick chip: a person's list, not kept off the home page. */
+function staffPickShown(data: StoredList): boolean {
+  return data.staffPick === true && !isHouse(data) && data.offHome !== true;
+}
+
+/** Staff's marks and the daily score as the admin shows them (never in an answer to anybody else). */
+function staffMarksOf(data: StoredList) {
+  return {
+    offNew: data.offNew === true,
+    offHome: data.offHome === true,
+    staffPick: staffPickShown(data),
+    houseShelf: isHouse(data) && typeof data.houseShelf === "number" ? data.houseShelf : null,
+    house: isHouse(data),
+    popularScore: typeof data.popularScore === "number" ? data.popularScore : null,
+    popularPlace: typeof data.popularPlace === "number" ? data.popularPlace : null,
   };
 }
 
@@ -926,7 +988,7 @@ export const lists = onRequest(
             return await readFreshRow(response, identity);
           }
           return hasId
-            ? await readOne(response, identity, id)
+            ? await readOne(response, identity, id, readingOf(request))
             : await readFeed(response, identity, {
                 category: categoryFilter(request.query.category),
                 author: singleParam(request.query.author),
@@ -954,7 +1016,7 @@ export const lists = onRequest(
               return await recordTake(response, identity, id);
             }
             if (verb === "approve") {
-              return await approveList(response, identity, id);
+              return await approveList(response, identity, id, request.body);
             }
             if (verb === "move") {
               return await moveList(response, identity, id, request.body);
@@ -1131,13 +1193,18 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
     response.status(200).json({ lists: [], nextCursor: null });
     return;
   }
-  // Popular lists that are taken as often go newest first (23.11.2026): nearly every list is at
-  // zero takes, and the document id put them in an order nobody chose.
-  let ordered = search
-    ? query.where("searchKeys", "array-contains", search.key)
-    : filters.sort === "popular"
-      ? query.orderBy("takeCount", "desc").orderBy("updatedAt", "desc")
-      : query.orderBy("updatedAt", "desc");
+  // Popular since 17.12.2026: the daily score and its ties, one stored key (src/feedMarks.ts), once the
+  // score has run; before that, and if its index is not built yet, the takes, newest first (23.11.2026).
+  let byKey = filters.sort === "popular" && search === null && (await popularOrderReady());
+  const orderOf = (keyed: boolean) =>
+    search
+      ? query.where("searchKeys", "array-contains", search.key)
+      : filters.sort === "popular"
+        ? keyed
+          ? query.orderBy("popularKey", "desc")
+          : query.orderBy("takeCount", "desc").orderBy("updatedAt", "desc")
+        : query.orderBy("updatedAt", "desc");
+  let ordered = orderOf(byKey);
 
   // The cursor is the last id of the page before. Reading that document
   // back costs one read and lets Firestore resume from it under either
@@ -1150,6 +1217,11 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
       response.status(409).json({ error: "That page is gone", code: "CURSOR_GONE" });
       return;
     }
+    // A list the score has not keyed yet cannot be resumed from in its order: the takes' order, this once.
+    if (byKey && previous.get("popularKey") === undefined) {
+      byKey = false;
+      ordered = orderOf(false);
+    }
     ordered = ordered.startAfter(previous);
   }
 
@@ -1161,15 +1233,32 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
   // The owner's top (src/feedTop.ts) comes first on the first page and nowhere further down.
   const top = await feedTopFor(filters, search !== null);
   const topIds = new Set(top.map((doc) => doc.id));
+  // The Community feed with no filter is the home page: a list kept off it is only in its section, topic,
+  // search, Following, its author's page and by its address (src/feedMarks.ts, 17.12.2026).
+  const home = isHomeFeed(filters, search !== null);
   const shown = (doc: FirebaseFirestore.QueryDocumentSnapshot) => {
     const data = doc.data() as StoredList;
-    return !topIds.has(doc.id) && inFeeds(data) && !(filters.author !== null && isAnonymous(data)) && (search === null || matchesSearch(doc.get("searchKeys"), search));
+    return (
+      !topIds.has(doc.id) &&
+      inFeeds(data) &&
+      !(home && data.offHome === true) &&
+      !(filters.author !== null && isAnonymous(data)) &&
+      (search === null || matchesSearch(doc.get("searchKeys"), search))
+    );
   };
-  const page = await fillVisible(
-    async (last) => (await (last ? ordered.startAfter(last) : ordered).limit(FEED_PAGE_SIZE).get()).docs,
-    shown,
-    FEED_PAGE_SIZE,
-  );
+  const fill = (from: FirebaseFirestore.Query) =>
+    fillVisible(async (last) => (await (last ? from.startAfter(last) : from).limit(FEED_PAGE_SIZE).get()).docs, shown, FEED_PAGE_SIZE);
+  let page: Awaited<ReturnType<typeof fill>>;
+  try {
+    page = await fill(ordered);
+  } catch (error) {
+    if (!byKey || (error as { code?: unknown }).code !== 9) throw error;
+    // An index still building: the order before the score, this once.
+    console.warn("Popular read by takes: the score's index is not ready", error);
+    const previous = filters.after ? await collection.doc(filters.after).get() : null;
+    ordered = previous ? orderOf(false).startAfter(previous) : orderOf(false);
+    page = await fill(ordered);
+  }
   const firstTop = filters.after ? [] : top;
   const followed = await followsAmong(identity, [...firstTop, ...page.rows].map((doc) => doc.data() as StoredList));
 
@@ -1197,8 +1286,24 @@ async function feedTopFor(filters: FeedFilters, searching: boolean): Promise<Fir
   return docs.filter((doc) => {
     if (!doc.exists) return false;
     const data = doc.data() as StoredList;
-    return inFeeds(data) && (filters.category === null || data.category === filters.category);
+    // Kept off the home page is never on top, in any section (17.12.2026).
+    return inFeeds(data) && data.offHome !== true && (filters.category === null || data.category === filters.category);
   });
+}
+
+/** The Community feed with no section, topic, author or search: the home page's (17.12.2026). */
+export function isHomeFeed(filters: Pick<FeedFilters, "category" | "author" | "topic">, searching: boolean): boolean {
+  return !searching && filters.category === null && filters.author === null && filters.topic === null;
+}
+
+let popularReady: { atMs: number; ready: boolean } | null = null;
+
+/** Whether the daily score has run once, so every list carries its key; read at most once a minute. */
+async function popularOrderReady(nowMs: number = Date.now()): Promise<boolean> {
+  if (popularReady && nowMs - popularReady.atMs < 60_000) return popularReady.ready;
+  const ready = (await getFirestore().doc(POPULAR_RUN).get()).get("ready") === true;
+  popularReady = { atMs: nowMs, ready };
+  return ready;
 }
 
 /**
@@ -1206,7 +1311,8 @@ async function feedTopFor(filters: FeedFilters, searching: boolean): Promise<Fir
  * publications of the last FRESH_DAYS days, by `publishedAt`, which republishing never moves; then
  * the rules, then a turn for each author. No pages; the clients put up to four on top of Popular, from one.
  */
-async function readFreshRow(response: Response, identity: Identity): Promise<void> {
+/** The lists of New, in their order (src/freshRow.ts); lists taken out of New or kept off the home page are not among them. */
+async function freshRowDocs(): Promise<{ authorUid: string; doc: FirebaseFirestore.QueryDocumentSnapshot }[]> {
   const db = getFirestore();
   const since = Timestamp.fromMillis(Date.now() - FRESH_DAYS * 24 * 60 * 60 * 1000);
   // Page by page through the window: a batch of house lists published at once must not hide people's.
@@ -1223,7 +1329,11 @@ async function readFreshRow(response: Response, identity: Identity): Promise<voi
   const bans = authors.length === 0 ? [] : await db.getAll(...authors.map((uid) => db.collection(BANS).doc(uid)));
   const nowMs = Date.now();
   const banned = new Set(bans.filter((doc) => doc.exists && isBanned(doc.data() as Ban, nowMs)).map((doc) => doc.id));
-  const row = freshRow(eligible.filter((doc) => !banned.has(doc.get("authorUid") as string)).map((doc) => ({ authorUid: doc.get("authorUid") as string, doc })));
+  return freshRow(eligible.filter((doc) => !banned.has(doc.get("authorUid") as string)).map((doc) => ({ authorUid: doc.get("authorUid") as string, doc })));
+}
+
+async function readFreshRow(response: Response, identity: Identity): Promise<void> {
+  const row = await freshRowDocs();
   const followed = await followsAmong(identity, row.map((one) => one.doc.data() as StoredList));
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({ lists: row.map((one) => toSummary(one.doc.id, one.doc.data() as StoredList, identity, followed)) });
@@ -1696,7 +1806,7 @@ async function currentStats(): Promise<StatsRead> {
 export function movesLists(method: string, segments: readonly string[], verb: string | null, aboutAPerson: boolean): boolean {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
   // Push tokens, the owner's push and the feed's top move no list between sections (11.12.2026).
-  if (segments[0] === PUSH_PATH || segments[0] === SEARCH_WAIT_PATH || (segments[0] === ADMIN_PATH && [ADMIN_PUSH_PATH, FEED_TOP_PATH, ADMIN_SEARCH_WAITS_PATH].includes(segments[1] ?? ""))) return false;
+  if (segments[0] === PUSH_PATH || segments[0] === SEARCH_WAIT_PATH || (segments[0] === ADMIN_PATH && [ADMIN_PUSH_PATH, FEED_TOP_PATH, ADMIN_SEARCH_WAITS_PATH, "marks", "kept-out", "list-stats", "popular", "picture-checks"].includes(segments[1] ?? ""))) return false;
   if ([TOPICS_PATH, EDITORIAL_PATH, SECTIONS_PATH, ADMIN_PATH].includes(segments[0] ?? "")) return true;
   if (segments.length > 0 && [PICTURES_PATH, SEARCH_MISSES_PATH, MODERATORS_PATH, BANS_PATH, "classify"].includes(segments[0]!)) return false;
   if (segments[1] === RANKINGS_PATH || aboutAPerson || verb === "taken") return false;
@@ -2967,9 +3077,11 @@ async function recordTake(response: Response, identity: Identity, listId: string
   const list = db.collection(PUBLISHED).doc(listId);
   const take = db.collection(TAKES).doc(`${listId}_${identity.uid}`);
   const weighs = await weighsNow(identity);
+  let authorOfTake: string | undefined;
   const counted = await db.runTransaction(async (transaction) => {
     const [snapshot, taken] = await transaction.getAll(list, take);
     if (!snapshot.exists) return null;
+    authorOfTake = snapshot.get("authorUid");
     if (!countsAsTake({ takerUid: identity.uid, authorUid: snapshot.get("authorUid"), weighs, alreadyTaken: taken.exists })) {
       return false;
     }
@@ -2981,6 +3093,10 @@ async function recordTake(response: Response, identity: Identity, listId: string
     response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
     return;
   }
+  // Its figures count people, guests too, once per list (src/listStats.ts); `counted` stays the public count's.
+  await countSafely(async () => {
+    if (await countsForList(identity, authorOfTake)) await countTook(listId, identity.uid, dayOf(Date.now()));
+  });
   response.status(200).json({ counted });
 }
 
@@ -3192,7 +3308,60 @@ async function settleReports(
   response.status(204).send();
 }
 
-async function readOne(response: Response, identity: Identity, id: string): Promise<void> {
+/** What counting an opening needs of the request (src/listStats.ts). */
+interface Reading {
+  from: "fromNew" | "fromFeatured" | null;
+  address: string;
+  userAgent: string;
+  service: boolean;
+}
+
+function readingOf(request: Request): Reading {
+  const userAgent = request.header("User-Agent") ?? "";
+  return { from: openFrom(request.query.from), address: request.ip ?? "", userAgent, service: serviceRead(userAgent, request.header("X-TYL-Service")) };
+}
+
+const teamSeen = new Map<string, { team: boolean; atMs: number }>();
+
+/** Whether the caller is the owner or a moderator, for counting only: kept five minutes. */
+async function teamForCounting(identity: Identity, nowMs: number = Date.now()): Promise<boolean> {
+  if (identity.isAnonymous) return false;
+  const known = teamSeen.get(identity.uid);
+  if (known && nowMs - known.atMs < 5 * 60_000) return known.team;
+  const team = (await roleOf(identity)) !== null;
+  if (teamSeen.size > 5000) teamSeen.clear();
+  teamSeen.set(identity.uid, { team, atMs: nowMs });
+  return team;
+}
+
+/** Whether what this caller does to a list counts in its figures: not its author's, the house's or the team's. */
+async function countsForList(identity: Identity, authorUid: string | undefined): Promise<boolean> {
+  if (identity.uid === authorUid || identity.uid === EDITORIAL_UID) return false;
+  return !(await teamForCounting(identity));
+}
+
+/** Counting never fails what was counted: a take or a ranking is saved before. */
+async function countSafely(count: () => Promise<void>): Promise<void> {
+  try {
+    await count();
+  } catch (error) {
+    console.warn("List figures not counted", error);
+  }
+}
+
+/** Counts a person opening a list, once a day (src/listStats.ts). Never throws. */
+async function countOpening(identity: Identity, listId: string, data: StoredList, reading: Reading): Promise<void> {
+  try {
+    if (reading.service || !(await countsForList(identity, data.authorUid))) return;
+    const day = dayOf(Date.now());
+    const opener = openerOf(identity.uid, identity.uid === GUEST_READER_UID, day, reading.address, reading.userAgent);
+    await countOpen({ listId, day, opener, from: reading.from });
+  } catch (error) {
+    console.warn("List opening not counted", error);
+  }
+}
+
+async function readOne(response: Response, identity: Identity, id: string, reading: Reading | null = null): Promise<void> {
   const doc = await getFirestore().collection(PUBLISHED).doc(id).get();
   if (!doc.exists) {
     response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
@@ -3210,9 +3379,11 @@ async function readOne(response: Response, identity: Identity, id: string): Prom
     return;
   }
   // One document says whether the reader follows this author; a set of one is all the summary needs.
-  const follows = identity.isAnonymous
-    ? null
-    : (await getFirestore().collection(FOLLOWS).doc(followId(identity.uid, data.authorUid)).get()).exists;
+  // The opening is counted meanwhile (17.12.2026).
+  const [follows] = await Promise.all([
+    identity.isAnonymous ? Promise.resolve(null) : getFirestore().collection(FOLLOWS).doc(followId(identity.uid, data.authorUid)).get().then((doc) => doc.exists),
+    reading === null ? Promise.resolve() : countOpening(identity, doc.id, approved, reading),
+  ]);
   const followed = follows === null ? null : new Set(follows ? [data.authorUid] : []);
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({ ...detailOf(doc.id, data, identity, followed), ...(own ? authorMarks(approved) : {}) });
@@ -3386,6 +3557,9 @@ async function publish(
   const newPersonalList = existingId === null && byline.speaker === null;
   // A new list of an ordinary account waits for the owner or a moderator before any feed (26.11.2026).
   const waits = newPersonalList && waitsOnPublish(await feedApprovalOn(), true, (await roleOf(identity)) !== null);
+  // With nobody approving, the words of an adult topic keep a new list off the home page; staff may show it (17.12.2026).
+  const offHomeByWords =
+    newPersonalList && !waits && !(await feedApprovalOn()) && (await roleOf(identity)) === null && adultHintOf(hintTextsOf(decision.draft)) !== null;
   // An Update of a list people see may wait for staff, on its words and its pictures (src/updateReview.ts).
   // An author under a publish hold is not: their Update takes the list out of the feed, as before.
   const holdPossible = existingId !== null && approved !== null && !held && mayHoldUpdate({ on: await feedApprovalOn(), house: byline.speaker !== null, approved });
@@ -3854,7 +4028,7 @@ async function publish(
         ...(current?.underReview === true ? { underReview: true } : {}),
       };
       // A new Update of the author's ends the wait of the one before and any refusal's mark.
-      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete(), ...contentWritten() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...(waits ? { awaitingApproval: true } : {}) };
+      const write = existingId ? { ...fields, pendingUpdate: FieldValue.delete(), updateRefused: FieldValue.delete(), ...contentWritten() } : { ...fields, publishedAt: FieldValue.serverTimestamp(), takeCount: 0, rankingCount: 0, ...newPopularFields(fields as unknown as StoredList), ...(waits ? { awaitingApproval: true } : {}), ...(offHomeByWords ? { offHome: true } : {}) };
       // Held, the Update is kept apart and the list is left as it is but for the mark its author sees.
       const pendingWrite = holdThis && existingId ? (() => {
         const { list: waiting, cleared } = pendingFieldsOf(document);
@@ -4324,6 +4498,7 @@ async function rank(
   const face = await checkedFace(identity.uid, identity.picture, realOutsideTools(identity.uid));
   // The e2e has the account erased here, after its sign-in was checked, as another phone could.
   if (isDemoEmulator() && (await db.collection(E2E_ERASE_DURING_WRITE_MARKS).doc(identity.uid).get()).exists) await markErased(identity.uid);
+  let firstRankingOf: string | null = null;
   let shownBefore: string[] = [];
   const outcome = await db.runTransaction(async (transaction) => {
     // An erasure that began since the sign-in was checked: nothing of this account is written now (QA Д1,
@@ -4359,6 +4534,7 @@ async function rank(
     });
     if (!existing.exists) {
       transaction.update(list, { rankingCount: FieldValue.increment(1) });
+      firstRankingOf = data.authorUid;
     }
     return "saved";
   });
@@ -4369,6 +4545,10 @@ async function rank(
     return;
   }
   if (outcome !== "saved") return publicationRefused(response, outcome === "changed" ? { code: "LIST_CHANGED" } : { code: "INVALID", detail: "sourceIndex" });
+  // A first ranking of the list counts in its figures (src/listStats.ts, 17.12.2026).
+  await countSafely(async () => {
+    if (firstRankingOf !== null && (await countsForList(identity, firstRankingOf))) await countRanking(listId, identity.uid, dayOf(Date.now()));
+  });
   // Retired, not deleted (B20, 03.12.2026): boards and Continue entries that copied the ranking may still
   // show them. The daily upkeep deletes each 30 days on, once nothing names it (CONTRACT.md, "Copies a list stops showing").
   if (shownBefore.length > 0) {
@@ -4533,6 +4713,10 @@ async function putMyRanking(response: Response, identity: Identity, listId: stri
   if ("refused" in result) return refuseRanking(response, result.refused, ban);
   if ("invalid" in result) return invalidRanking(response, result.invalid);
   if ("changed" in result) return publicationRefused(response, { code: "LIST_CHANGED" });
+  // A first ranking of the list counts in its figures (src/listStats.ts, 17.12.2026); its author cannot rank it.
+  await countSafely(async () => {
+    if (result.created && (await countsForList(identity, seen?.authorUid))) await countRanking(listId, identity.uid, dayOf(Date.now()));
+  });
   // The copies the earlier version showed and this one does not, retired; another attempt's files are not among them.
   await retireUnusedPublished(
     folderId,
@@ -6262,6 +6446,8 @@ async function readAdminLists(response: Response, identity: Identity, query: Rec
         underReview: data.underReview === true,
         publishedBy: publishedByFor(data, role === "owner"),
         ...waitingFor(data.proposedSection, proposals),
+        // The list menu's state (17.12.2026).
+        marks: staffMarksOf(data),
       };
     }),
     nextCursor: page.next?.id ?? null,
@@ -6523,6 +6709,8 @@ async function routeAdmin(
   response: Response,
   identity: Identity,
 ): Promise<void> {
+  // The Community tab (17.12.2026).
+  if (await routeCommunityAdmin(method, rest, query, body, response, identity)) return;
   // Updates waiting for staff (src/updateReview.ts, 29.11.2026).
   if (rest[0] === UPDATES_PATH) {
     if (method === "GET" && rest.length === 1) return await readHeldUpdates(response, identity);
@@ -6628,11 +6816,11 @@ async function routeSearchWait(method: string, rest: string[], body: unknown, re
 }
 
 /** Whether a list is published and in the feed: what a push may open and the feed's top may hold. */
-async function shownList(listId: string): Promise<{ title: string; category: string | null } | null> {
+async function shownList(listId: string): Promise<{ title: string; category: string | null; offHome: boolean } | null> {
   const doc = await getFirestore().collection(PUBLISHED).doc(listId).get();
   if (!doc.exists) return null;
   const data = doc.data() as StoredList;
-  return inFeeds(data) ? { title: String(data.title ?? ""), category: typeof data.category === "string" ? data.category : null } : null;
+  return inFeeds(data) ? { title: String(data.title ?? ""), category: typeof data.category === "string" ? data.category : null, offHome: data.offHome === true } : null;
 }
 
 /** A person as the owner's push form shows them: no address, and how many of their phones would take it. */
@@ -6739,8 +6927,9 @@ async function readFeedTopAdmin(response: Response, identity: Identity): Promise
         id: entry.id,
         untilMs: entry.untilMs,
         active: entry.untilMs === null || entry.untilMs > nowMs,
-        shown: data !== null && inFeeds(data),
+        shown: data !== null && inFeeds(data) && data.offHome !== true,
         list: data === null ? null : toSummary(doc.id, data, identity),
+        marks: data === null ? null : staffMarksOf(data),
       };
     }),
     updatedAtMs: stored.get("updatedAtMs") ?? null,
@@ -6762,8 +6951,12 @@ async function saveFeedTopAdmin(response: Response, identity: Identity, body: un
   const kept = new Set(before.map((entry) => entry.id));
   // A list already chosen may stay while out of the feed (it shows again once back); a new one must be in it.
   for (const entry of entries) {
-    if (!kept.has(entry.id) && (await shownList(entry.id)) === null) {
+    const shown = kept.has(entry.id) ? null : await shownList(entry.id);
+    if (!kept.has(entry.id) && shown === null) {
       return void response.status(409).json({ error: "Only an approved public list can be pinned", code: "NOT_SHOWN", detail: entry.id });
+    }
+    if (shown?.offHome === true) {
+      return void response.status(409).json({ error: "A list kept off the home page cannot be pinned", code: "OFF_HOME", detail: entry.id });
     }
   }
   const batch = db.batch();
@@ -6998,6 +7191,9 @@ async function readApprovals(response: Response, identity: Identity): Promise<vo
         publishedAt: publishedAtMs(doc),
         underReview: data.underReview === true,
         publishedBy: publishedByFor(data, role === "owner"),
+        // The words of an adult topic the server found, a hint for «Approve, not for the home page» (17.12.2026).
+        hint: adultHintOf(hintTextsOf(data)),
+        offHome: data.offHome === true,
       };
     }),
   });
@@ -7007,20 +7203,42 @@ async function readApprovals(response: Response, identity: Identity): Promise<vo
  * Lets a list waiting for approval into the feed. Staff; a list that waits no more is answered the same
  * way, so a second click does nothing. Taking one down instead is `POST /lists/{id}/takedown`.
  */
-async function approveList(response: Response, identity: Identity, listId: string): Promise<void> {
+async function approveList(response: Response, identity: Identity, listId: string, body: unknown = null): Promise<void> {
   const role = await roleOf(identity);
   if (role === null) {
     response.status(403).json({ error: "Not yours", code: "NOT_YOURS" });
     return;
   }
+  // «Approve, not for the home page» (17.12.2026): `{offHome: true}` approves and keeps it off the home page at once.
+  const sent = (body as { offHome?: unknown } | null)?.offHome;
+  if (sent !== undefined && typeof sent !== "boolean") return void response.status(400).json({ error: "Not a mark", code: "INVALID", detail: "offHome" });
+  const offHome = sent === true;
   const db = getFirestore();
   const ref = db.collection(PUBLISHED).doc(listId);
   const found = await db.runTransaction(async (transaction) => {
     const doc = await transaction.get(ref);
     if (!doc.exists) return false;
-    if (!awaitsApproval(doc.data() as StoredList)) return true;
-    transaction.update(ref, { awaitingApproval: FieldValue.delete(), approvedAt: FieldValue.serverTimestamp(), approvedBy: identity.uid });
-    auditInTransaction(transaction, auditEntry(identity.uid, role, "list.approve", `${PUBLISHED}/${listId}`, { awaitingApproval: true }, { awaitingApproval: false }));
+    const data = doc.data() as StoredList;
+    // Kept off, it is no Staff pick: its key leaves that group at once, as `saveMarks` does.
+    const keepOff =
+      offHome && data.offHome !== true
+        ? {
+            offHome: true,
+            staffPick: FieldValue.delete(),
+            popularPlace: null,
+            popularKey: popularKeyOf(typeof data.popularScore === "number" ? data.popularScore : scoreOfKey(data.popularKey), { ...data, offHome: true, staffPick: false }, data.publishedAt?.toMillis?.() ?? 0),
+          }
+        : {};
+    if (!awaitsApproval(data)) {
+      // Approved already: the second button still keeps it off the home page.
+      if (Object.keys(keepOff).length > 0) {
+        transaction.update(ref, keepOff);
+        auditInTransaction(transaction, auditEntry(identity.uid, role, "list.mark", `${PUBLISHED}/${listId}`, { offHome: false }, { offHome: true }));
+      }
+      return true;
+    }
+    transaction.update(ref, { awaitingApproval: FieldValue.delete(), approvedAt: FieldValue.serverTimestamp(), approvedBy: identity.uid, ...keepOff });
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "list.approve", `${PUBLISHED}/${listId}`, { awaitingApproval: true }, { awaitingApproval: false, ...(offHome ? { offHome: true } : {}) }));
     return true;
   });
   if (!found) {
@@ -7169,7 +7387,8 @@ async function readEditorialLists(response: Response, identity: Identity, after:
   const snapshot = await ordered.limit(FEED_PAGE_SIZE).get();
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({
-    lists: snapshot.docs.map((doc) => toSummary(doc.id, doc.data() as StoredList, identity)),
+    // The shelf Marketing gives a house list in Popular, shown only (17.12.2026).
+    lists: snapshot.docs.map((doc) => ({ ...toSummary(doc.id, doc.data() as StoredList, identity), houseShelf: (doc.get("houseShelf") as number | undefined) ?? null })),
     nextCursor: nextCursor(snapshot.docs.map((doc) => doc.id)),
   });
 }
@@ -7189,3 +7408,463 @@ function cleanText(value: unknown, maxLength: number): string | null {
   const collapsed = value.replace(/\s+/g, " ").trim();
   return collapsed.length === 0 ? null : collapsed.slice(0, maxLength);
 }
+
+// ---------------------------------------------------------------- the Community tab: marks, list statistics, Popular (17.12.2026)
+//
+// Marketing's decision `_coordination/marketing-feed-curation-2026-12-17/DECISION.md` and the Designer's BRIEF v2
+// `_coordination/designer-feed-admin-2026-12-17/BRIEF.md`; the contract in CONTRACT.md, «The Community tab».
+
+const MARKS_PATH = "marks";
+const KEPT_OUT_PATH = "kept-out";
+const LIST_STATS_PATH = "list-stats";
+const POPULAR_RUN_PATH = "popular";
+const PICTURE_CHECKS_PATH = "picture-checks";
+/** New shows this many of its row on top of Popular (src/freshRow.ts). */
+const NEW_SHOWN = 4;
+/** Read at once by the kept-out chips: each mark's lists. */
+const KEPT_OUT_READ = 200;
+/** A list's chart: this many days back. */
+const CHART_DAYS = 90;
+const LIST_STATS_PAGE = 50;
+const LIST_STATS_PAGE_MAX = 500;
+
+/** `/lists/admin/{marks|kept-out|list-stats|popular|picture-checks}`; null when the path is none of them. */
+async function routeCommunityAdmin(method: string, rest: string[], query: Record<string, unknown>, body: unknown, response: Response, identity: Identity): Promise<boolean> {
+  const [first, second, third] = rest;
+  if (first === MARKS_PATH && method === "PUT" && rest.length === 2 && /^[A-Za-z0-9_-]{1,64}$/.test(second ?? "")) {
+    await saveMarks(response, identity, second!, body);
+    return true;
+  }
+  if (first === KEPT_OUT_PATH && method === "GET" && rest.length === 1) {
+    await readKeptOut(response, identity);
+    return true;
+  }
+  if (first === LIST_STATS_PATH && method === "GET" && rest.length === 1) {
+    await readListStats(response, identity, query);
+    return true;
+  }
+  if (first === LIST_STATS_PATH && method === "GET" && rest.length === 2 && /^[A-Za-z0-9_-]{1,64}$/.test(second ?? "")) {
+    await readOneListStats(response, identity, second!, query);
+    return true;
+  }
+  if (first === POPULAR_RUN_PATH && method === "POST" && rest.length === 2 && second === "run" && third === undefined) {
+    const role = await roleOf(identity);
+    if (role !== "owner") {
+      response.status(403).json({ error: "Not yours", code: "NOT_YOURS", ...(role === null ? {} : { detail: "owner_only" }) });
+      return true;
+    }
+    const run = await runPopularScore(Date.now());
+    response.setHeader("Cache-Control", "no-store");
+    response.status(200).json(run);
+    return true;
+  }
+  if (first === PICTURE_CHECKS_PATH && method === "POST" && rest.length === 1) {
+    if ((await staffRole(response, identity)) === null) return true;
+    const urls = readCheckBody(body);
+    if ("invalid" in urls) {
+      response.status(400).json({ error: "Which pictures?", code: "INVALID", detail: urls.invalid });
+      return true;
+    }
+    const checks = await checkPictures(urls);
+    response.setHeader("Cache-Control", "no-store");
+    response.status(200).json({ checks });
+    return true;
+  }
+  return false;
+}
+
+/** The lists the feed's top shows now, as `feedTopFor` filters them: in the feed and not kept off the home page. */
+function onTopIds(top: Parameters<typeof activeFeedTop>[0], nowMs: number, listOf: (id: string) => StoredList | undefined): string[] {
+  return activeFeedTop(top, nowMs)
+    .map((entry) => entry.id)
+    .filter((id) => {
+      const data = listOf(id);
+      return data !== undefined && inFeeds(data) && data.offHome !== true;
+    });
+}
+
+/** A list's row for staff: its card, its marks and score; `(withdrawn)` when it is gone. */
+function staffRowOf(id: string, data: StoredList | null, identity: Identity) {
+  if (data === null) return { id, title: "(withdrawn)", withdrawn: true, list: null, house: false, offNew: false, offHome: false, staffPick: false, houseShelf: null, popularScore: null, popularPlace: null, publishedAt: null };
+  return {
+    id,
+    title: String(data.title ?? ""),
+    withdrawn: false,
+    list: toSummary(id, data, identity),
+    ...staffMarksOf(data),
+    publishedAt: data.publishedAt?.toMillis?.() ?? null,
+    underReview: data.underReview === true,
+    ...(awaitsApproval(data) ? { awaitingApproval: true } : {}),
+  };
+}
+
+/**
+ * `PUT /lists/admin/marks/{id}` `{offNew?, offHome?, staffPick?, houseShelf?}`: staff; a house list's shelf the owner's
+ * alone (Marketing's number). Only what is sent changes; the list's content, revision and dates never do.
+ */
+async function saveMarks(response: Response, identity: Identity, listId: string, body: unknown): Promise<void> {
+  const role = await staffRole(response, identity);
+  if (role === null) return;
+  const change = readMarkBody(body);
+  if ("invalid" in change) return void response.status(400).json({ error: "Not a mark", code: "INVALID", detail: change.invalid });
+  if (change.houseShelf !== undefined && role !== "owner") return void response.status(403).json({ error: "Not yours", code: "NOT_YOURS", detail: "owner_only" });
+  const db = getFirestore();
+  const ref = db.collection(PUBLISHED).doc(listId);
+  const outcome = await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(ref);
+    if (!doc.exists) return { missing: true } as const;
+    const data = doc.data() as StoredList;
+    const after = marksAfter(data, change);
+    if ("refused" in after) return after;
+    const marks = after.marks;
+    const before = { offNew: data.offNew === true, offHome: data.offHome === true, staffPick: data.staffPick === true, houseShelf: typeof data.houseShelf === "number" ? data.houseShelf : null };
+    const kept = { ...data, offNew: marks.offNew, offHome: marks.offHome, staffPick: marks.staffPick, houseShelf: marks.houseShelf ?? undefined };
+    const score = typeof data.popularScore === "number" ? data.popularScore : scoreOfKey(data.popularKey);
+    const write: Record<string, unknown> = {
+      offNew: marks.offNew ? true : FieldValue.delete(),
+      offHome: marks.offHome ? true : FieldValue.delete(),
+      staffPick: marks.staffPick ? true : FieldValue.delete(),
+      houseShelf: marks.houseShelf === null ? FieldValue.delete() : marks.houseShelf,
+      // A Staff pick or a shelf moves the list among its equals at once; the score waits for the night.
+      popularKey: popularKeyOf(score, kept, data.publishedAt?.toMillis?.() ?? 0),
+      ...(marks.offHome ? { popularPlace: null } : {}),
+    };
+    transaction.update(ref, write);
+    auditInTransaction(transaction, auditEntry(identity.uid, role, "list.mark", `${PUBLISHED}/${listId}`, { ...before }, { ...marks }));
+    return { data: { ...kept, popularKey: write.popularKey as string, ...(marks.offHome ? { popularPlace: null } : {}) } as StoredList };
+  });
+  if ("missing" in outcome) return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  if ("refused" in outcome) {
+    const why = { HOUSE_LIST: "A house list cannot be a Staff pick", NOT_HOUSE: "Only a house list has a shelf", OFF_HOME: "A list kept off the home page cannot be a Staff pick" };
+    return void response.status(409).json({ error: why[outcome.refused], code: outcome.refused });
+  }
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json(staffRowOf(listId, outcome.data, identity));
+}
+
+/** `GET /lists/admin/kept-out`: the lists out of New or kept off the home page, for the chips of Top of feed. Staff. */
+async function readKeptOut(response: Response, identity: Identity): Promise<void> {
+  if ((await staffRole(response, identity)) === null) return;
+  const collection = getFirestore().collection(PUBLISHED);
+  const [offNew, offHome] = await Promise.all([
+    collection.where("offNew", "==", true).limit(KEPT_OUT_READ).get(),
+    collection.where("offHome", "==", true).limit(KEPT_OUT_READ).get(),
+  ]);
+  const byId = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  for (const doc of [...offHome.docs, ...offNew.docs]) byId.set(doc.id, doc);
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    lists: [...byId.values()]
+      .map((doc) => staffRowOf(doc.id, doc.data() as StoredList, identity))
+      .sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id)),
+  });
+}
+
+type StatsWho = "all" | "people" | "house";
+const STATS_SORTS = ["opened", "took", "rankings", "share", "score", "change", "published", "title"] as const;
+type StatsSort = (typeof STATS_SORTS)[number];
+const STATS_MARKS = ["staffPick", "offNew", "offHome", "shelf", "new", "featured"] as const;
+type StatsMark = (typeof STATS_MARKS)[number];
+
+/** The place a list had on the last day up to [to] that has one. */
+function placeUpTo(days: ReadonlyMap<string, DayFigures>, to: string): number | null {
+  let best: { day: string; place: number } | null = null;
+  for (const [day, figures] of days) {
+    if (day > to || typeof figures.place !== "number") continue;
+    if (best === null || day > best.day) best = { day, place: figures.place };
+  }
+  return best?.place ?? null;
+}
+
+/** One list's figures for a period and the one before, as the table shows them. */
+function figuresRow(days: ReadonlyMap<string, DayFigures>, window: NonNullable<ReturnType<typeof windowOf>>, place: number | null) {
+  const now: Sums = sumDays(days, window.from, window.to);
+  const before: Sums | null = window.previous === null ? null : sumDays(days, window.previous.from, window.previous.to);
+  const placeBefore = window.previous === null ? null : placeUpTo(days, window.previous.to);
+  return {
+    opened: now.opened,
+    took: now.took,
+    rankings: now.rankings,
+    share: tookShare(now),
+    fromNew: now.fromNew,
+    fromFeatured: now.fromFeatured,
+    previous: before === null ? null : { opened: before.opened, took: before.took, rankings: before.rankings, share: tookShare(before), place: placeBefore },
+    // Places up are positive; `new` when it had no place before (BRIEF v2, «Change»).
+    placeChange: place === null || window.previous === null ? null : placeBefore === null ? "new" : placeBefore - place,
+  };
+}
+
+/**
+ * `GET /lists/admin/list-stats?period=7|30|90|all` or `?from=&to=` (days, UTC), `who=all|people|house`, `section=`,
+ * `mark=staffPick|offNew|offHome|shelf|new|featured`, `sort=opened|took|rankings|share|score|change|published|title`,
+ * `order=desc|asc`, `offset=`, `limit=` (50, at most 500): the table, its five numbers and the period before. Staff.
+ */
+async function readListStats(response: Response, identity: Identity, query: Record<string, unknown>): Promise<void> {
+  if ((await staffRole(response, identity)) === null) return;
+  const nowMs = Date.now();
+  const today = dayOf(nowMs);
+  const window = windowOf(query, today);
+  const who = (query.who ?? "all") as StatsWho;
+  const sort = (query.sort ?? "opened") as StatsSort;
+  const mark = query.mark === undefined || query.mark === "" ? null : (query.mark as StatsMark);
+  const section = query.section === undefined || query.section === "" ? null : query.section;
+  const order = query.order === "asc" ? 1 : -1;
+  const offset = query.offset === undefined ? 0 : Number(query.offset);
+  const limit = query.limit === undefined ? LIST_STATS_PAGE : Number(query.limit);
+  const invalid =
+    window === null ? "period" :
+    !["all", "people", "house"].includes(who) ? "who" :
+    !(STATS_SORTS as readonly string[]).includes(sort) ? "sort" :
+    mark !== null && !(STATS_MARKS as readonly string[]).includes(mark) ? "mark" :
+    section !== null && (typeof section !== "string" || !/^[a-z0-9_]{1,40}$/.test(section)) ? "section" :
+    !Number.isSafeInteger(offset) || offset < 0 ? "offset" :
+    !Number.isSafeInteger(limit) || limit < 1 || limit > LIST_STATS_PAGE_MAX ? "limit" : null;
+  if (invalid !== null || window === null) return void response.status(400).json({ error: "Not a table that can be read", code: "INVALID", detail: invalid });
+
+  const db = getFirestore();
+  const [published, stats, top, fresh, run] = await Promise.all([
+    db.collection(PUBLISHED).get(),
+    db.collection(LIST_STATS).get(),
+    readFeedTop(),
+    freshRowDocs(),
+    db.doc(POPULAR_RUN).get(),
+  ]);
+  const lists = new Map(published.docs.map((doc) => [doc.id, doc.data() as StoredList]));
+  const featuredNow = new Set(onTopIds(top, nowMs, (id) => lists.get(id)));
+  const newNow = new Set(fresh.slice(0, NEW_SHOWN).map((one) => one.doc.id));
+  const daysById = new Map(stats.docs.map((doc) => [doc.id, daysOf(doc.data())]));
+  const ids = new Set([...lists.keys(), ...daysById.keys()]);
+
+  const rows = [...ids].flatMap((id) => {
+    const data = lists.get(id) ?? null;
+    const days = daysById.get(id) ?? new Map();
+    const figures = figuresRow(days, window, data?.popularPlace ?? null);
+    // A withdrawn list is a row only while it has figures in the period.
+    if (data === null && figures.opened + figures.took + figures.rankings === 0) return [];
+    const house = data !== null && isHouse(data);
+    if (who === "people" && (data === null || house)) return [];
+    if (who === "house" && !house) return [];
+    if (section !== null && data?.category !== section) return [];
+    if (mark !== null) {
+      const has = {
+        staffPick: data !== null && staffPickShown(data),
+        offNew: data?.offNew === true,
+        offHome: data?.offHome === true,
+        shelf: house && typeof data?.houseShelf === "number",
+        new: newNow.has(id),
+        featured: featuredNow.has(id),
+      }[mark];
+      if (!has) return [];
+    }
+    return [{ ...staffRowOf(id, data, identity), inNew: newNow.has(id), featured: featuredNow.has(id), ...figures }];
+  });
+
+  const value = (row: (typeof rows)[number]): number | string => {
+    switch (sort) {
+      case "title": return row.title.toLocaleLowerCase();
+      case "share": return row.share ?? -1;
+      case "score": return row.popularScore ?? -1;
+      case "change": return typeof row.placeChange === "number" ? row.placeChange : row.placeChange === "new" ? Number.MAX_SAFE_INTEGER : Number.MIN_SAFE_INTEGER;
+      case "published": return row.publishedAt ?? 0;
+      default: return row[sort];
+    }
+  };
+  rows.sort((left, right) => {
+    const a = value(left);
+    const b = value(right);
+    return (a < b ? -1 : a > b ? 1 : 0) * order || right.opened - left.opened || left.id.localeCompare(right.id);
+  });
+
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    period: { from: window.from, to: window.to, todayIsPartial: window.to === today },
+    previous: window.previous,
+    summary: listStatsSummary(lists, daysById, window.from, window.to),
+    previousSummary: window.previous === null ? null : listStatsSummary(lists, daysById, window.previous.from, window.previous.to),
+    total: rows.length,
+    lists: rows.slice(offset, offset + limit),
+    nextOffset: offset + limit < rows.length ? offset + limit : null,
+    score: { ranAtMs: run.get("ranAtMs") ?? null, from: run.get("from") ?? null, to: run.get("to") ?? null },
+    countedFrom: run.get("countedFrom") ?? null,
+  });
+}
+
+/** The five numbers above the table (BRIEF v2), for the days from [from] to [to]; all days when [from] is null. */
+function listStatsSummary(lists: ReadonlyMap<string, StoredList>, daysById: ReadonlyMap<string, ReadonlyMap<string, DayFigures>>, from: string | null, to: string) {
+  const inPeriod = (ms: number | undefined) => {
+    if (ms === undefined) return false;
+    const day = dayOf(ms);
+    return (from === null || day >= from) && day <= to;
+  };
+  const byPeople = [...lists.entries()].filter(([, data]) => !isHouse(data) && inPeriod(data.publishedAt?.toMillis?.()));
+  const wasInNew = (id: string) => [...(daysById.get(id) ?? new Map<string, DayFigures>()).entries()].some(([day, figures]) => figures.inNew === true && (from === null || day >= from) && day <= to);
+  let openedPeople = 0;
+  let openedHouse = 0;
+  let taken = 0;
+  let fromNew = 0;
+  let fromFeatured = 0;
+  for (const [id, days] of daysById) {
+    const sums = sumDays(days, from, to);
+    const data = lists.get(id);
+    if (data !== undefined && isHouse(data)) openedHouse += sums.opened;
+    else openedPeople += sums.opened;
+    if (sums.took > 0) taken += 1;
+    fromNew += sums.fromNew;
+    fromFeatured += sums.fromFeatured;
+  }
+  return {
+    publishedByPeople: byPeople.length,
+    passedIntoNew: byPeople.filter(([id]) => wasInNew(id)).length,
+    authors: new Set(byPeople.map(([, data]) => data.authorUid)).size,
+    openedPeople,
+    openedHouse,
+    listsTaken: taken,
+    lists: lists.size,
+    openedFromNew: fromNew,
+    openedFromFeatured: fromFeatured,
+  };
+}
+
+/** `GET /lists/admin/list-stats/{id}` with the table's period: its figures, the period before and 90 days by day. Staff. */
+async function readOneListStats(response: Response, identity: Identity, listId: string, query: Record<string, unknown>): Promise<void> {
+  if ((await staffRole(response, identity)) === null) return;
+  const today = dayOf(Date.now());
+  const window = windowOf(query, today);
+  if (window === null) return void response.status(400).json({ error: "Not a period", code: "INVALID", detail: "period" });
+  const db = getFirestore();
+  const [doc, stats] = await Promise.all([db.collection(PUBLISHED).doc(listId).get(), db.collection(LIST_STATS).doc(listId).get()]);
+  if (!doc.exists && !stats.exists) return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  const data = doc.exists ? (doc.data() as StoredList) : null;
+  const days = daysOf(stats.data());
+  const chartFrom = addDays(today, -(CHART_DAYS - 1));
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json({
+    ...staffRowOf(listId, data, identity),
+    period: { from: window.from, to: window.to, todayIsPartial: window.to === today },
+    previousPeriod: window.previous,
+    ...figuresRow(days, window, data?.popularPlace ?? null),
+    days: daysFrom(chartFrom, today).map((day) => {
+      const figures = days.get(day) ?? {};
+      return {
+        day,
+        opened: figures.opened ?? 0,
+        took: figures.took ?? 0,
+        rankings: figures.rankings ?? 0,
+        fromNew: figures.fromNew ?? 0,
+        fromFeatured: figures.fromFeatured ?? 0,
+        inNew: figures.inNew === true,
+        featured: figures.featured === true,
+        place: typeof figures.place === "number" ? figures.place : null,
+        ...(figures.estimated === true ? { estimated: true } : {}),
+      };
+    }),
+  });
+}
+
+/**
+ * The daily score (src/feedMarks.ts): each list's points over the SCORE_DAYS whole days before today, its key and
+ * its place among the lists the home page's Popular may show; the day's place, New and top marks in its figures;
+ * once, the days before counting began, estimated. Then the order Popular reads is on (`config/popularScore.ready`).
+ */
+/** The fields of a list the score reads. */
+const SCORE_FIELDS = ["authorUid", "items", "coverImageUrl", "previewImages", "staffPick", "houseShelf", "offHome", "publishedAt", "underReview", "awaitingApproval", "popularScore", "popularKey", "popularPlace"];
+
+export async function runPopularScore(nowMs: number): Promise<Record<string, unknown>> {
+  const db = getFirestore();
+  const today = dayOf(nowMs);
+  const from = addDays(today, -SCORE_DAYS);
+  const to = addDays(today, -1);
+  const runRef = db.doc(POPULAR_RUN);
+  const [published, statsBefore, run, top, fresh] = await Promise.all([
+    // Only what the score, its ties and the place need: no translations, search keys or tiers.
+    db.collection(PUBLISHED).select(...SCORE_FIELDS).get(),
+    db.collection(LIST_STATS).get(),
+    runRef.get(),
+    readFeedTop(nowMs),
+    freshRowDocs(),
+  ]);
+  const lists = new Map(published.docs.map((doc) => [doc.id, doc.data() as StoredList]));
+
+  // Once: the days before counting began, from the old counters, so the first scores are not all zero. Claimed
+  // first, so a run by hand and the night's never both write them; given back if they could not be written.
+  let backfilled = 0;
+  let countedFrom: string = run.get("countedFrom") ?? "";
+  const claimed =
+    run.get("backfilledBefore") === undefined &&
+    (await db
+      .doc(POPULAR_BACKFILL)
+      .create({ claimedAtMs: nowMs })
+      .then(() => true, (error: { code?: unknown }) => {
+        if (error.code === 6) return false;
+        throw error;
+      }));
+  if (claimed) {
+    let firstCounted = today;
+    for (const doc of statsBefore.docs) {
+      for (const [day, figures] of daysOf(doc.data())) if (figures.estimated !== true && day < firstCounted) firstCounted = day;
+    }
+    const roles = await db.collection(ROLES).where("moderator", "==", true).get();
+    const team = new Set([moderatorUid.value(), EDITORIAL_UID, ...roles.docs.map((doc) => doc.id)].filter((uid) => uid !== ""));
+    try {
+      backfilled = await backfillEstimates(firstCounted, team, new Map([...lists].map(([id, data]) => [id, data.authorUid])));
+    } catch (error) {
+      await db.doc(POPULAR_BACKFILL).delete();
+      throw error;
+    }
+    countedFrom = firstCounted;
+    await runRef.set({ backfilledBefore: firstCounted, countedFrom: firstCounted }, { merge: true });
+  }
+  const stats = backfilled > 0 ? await db.collection(LIST_STATS).get() : statsBefore;
+  const daysById = new Map(stats.docs.map((doc) => [doc.id, daysOf(doc.data())]));
+
+  const scored = [...lists].map(([id, data]) => {
+    const sums = sumDays(daysById.get(id) ?? new Map(), from, to);
+    const score = scoreOf(sums);
+    return { id, data, score, key: popularKeyOf(score, data, data.publishedAt?.toMillis?.() ?? 0) };
+  });
+  const placed = scored.filter((one) => inFeeds(one.data) && one.data.offHome !== true).sort((left, right) => (left.key < right.key ? 1 : left.key > right.key ? -1 : left.id.localeCompare(right.id)));
+  const placeOf = new Map(placed.map((one, index) => [one.id, index + 1]));
+  const featured = new Set(onTopIds(top, nowMs, (id) => lists.get(id)));
+  const inNew = new Set(fresh.slice(0, NEW_SHOWN).map((one) => one.doc.id));
+
+  const writer = db.bulkWriter();
+  // A list withdrawn meanwhile (NOT_FOUND) is let go; anything passing is tried again, five times at most.
+  writer.onWriteError((error) => {
+    if (error.code === 5) return false;
+    if (error.failedAttempts < 5) return true;
+    console.warn("Popular score not written", error.documentRef.path, error.message);
+    return false;
+  });
+  let changed = 0;
+  // A list that has no key yet and could not be given one would be left out of Popular: then the order stays as it was.
+  let keylessFailed = 0;
+  for (const one of scored) {
+    const place = placeOf.get(one.id) ?? null;
+    if (one.data.popularScore !== one.score || one.data.popularKey !== one.key || (one.data.popularPlace ?? null) !== place) {
+      changed += 1;
+      // A list withdrawn meanwhile is not written; onWriteError logs anything else.
+      writer.update(db.collection(PUBLISHED).doc(one.id), { popularScore: one.score, popularPlace: place, popularKey: one.key }).catch((error: { code?: unknown }) => {
+        if (error.code !== 5 && one.data.popularKey === undefined) keylessFailed += 1;
+      });
+    }
+    const marks = placeMarks(today, inNew.has(one.id), featured.has(one.id));
+    const day = { ...(((marks?.d as Record<string, Record<string, unknown>> | undefined)?.[today]) ?? {}), ...(place === null ? {} : { place }) };
+    if (Object.keys(day).length > 0) writer.set(db.collection(LIST_STATS).doc(one.id), { listId: one.id, d: { [today]: day } }, { merge: true }).catch(() => undefined);
+  }
+  await writer.close();
+  const swept = await sweepOpeners(today);
+  const ready = run.get("ready") === true || keylessFailed === 0;
+  const answer = { ready, ranAtMs: nowMs, day: today, from, to, lists: scored.length, placed: placed.length, changed, keylessFailed, backfilled, countedFrom, openersSwept: swept };
+  await runRef.set(answer, { merge: true });
+  popularReady = { atMs: nowMs, ready };
+  return answer;
+}
+
+/** The daily score, after midnight UTC so yesterday is whole (src/feedMarks.ts). */
+export const scorePopular = onSchedule(
+  { schedule: "20 0 * * *", timeZone: "Etc/UTC", region: "europe-west1", timeoutSeconds: 540, memory: "512MiB" },
+  async () => {
+    const run = await runPopularScore(Date.now());
+    console.log("Popular score", run);
+  },
+);

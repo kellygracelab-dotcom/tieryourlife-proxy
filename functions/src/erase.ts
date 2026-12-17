@@ -69,6 +69,9 @@ export const NAMED_IN: readonly { collection: string; field: string }[] = [
   { collection: FOLLOWS, field: "author" },
   { collection: SECTION_FOLLOWS, field: "follower" },
   { collection: TAKES, field: "taker" },
+  // Who took a list, for its statistics (src/listStats.ts, 17.12.2026); the figures stay, nameless.
+  { collection: "listTakers", field: "uid" },
+  { collection: "listRankers", field: "uid" },
   { collection: REPORTS, field: "reporterUid" },
   { collection: SUBJECT_REPORTS, field: "reporterUid" },
   { collection: SUBJECT_REPORTS, field: "subjectUid" },
