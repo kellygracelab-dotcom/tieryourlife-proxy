@@ -121,7 +121,11 @@ function derivedAttribution(card: CardPicture, commons: ReadonlyMap<string, Comm
   }
   const stored = storageMediaUrl(card.imageUrl);
   if (copyNameOf(stored) !== null || !stored.startsWith("https://firebasestorage.googleapis.com/")) return webAttribution(card);
-  return card.sent?.web ? webAttribution(card) : null;
+  if (card.sent?.web) return webAttribution(card);
+  // The same copy sent back by its address, not its photo's id, keeps the page it was found on (17.12.2026: a
+  // house edit built from GET /lists/{id} dropped eight cards' pages, which their licences need).
+  // An editor's credit is the editor's to keep or take off (`manual`), never kept from here.
+  return card.previous?.source === "web" && card.previous.manual !== true ? webAttribution({ ...card, sent: undefined }) : null;
 }
 
 /**
