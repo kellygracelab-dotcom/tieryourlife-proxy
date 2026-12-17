@@ -1,7 +1,6 @@
 /**
  * How big a picture is, read from its first bytes rather than by decoding it:
- * a section's picture only has to be wide enough and the right shape, and
- * the header says both. JPEG, PNG and WebP, which is what phones upload.
+ * a section's picture only has to be big enough, and the header says so. JPEG, PNG and WebP, which is what phones upload.
  */
 
 export type ImageFormat = "jpeg" | "png" | "webp";
@@ -18,10 +17,13 @@ export const CONTENT_TYPES: Record<ImageFormat, string> = {
   webp: "image/webp",
 };
 
-/** A section's picture is drawn full width on a tablet, sixteen by ten. */
+/**
+ * A section's or topic's picture is drawn full width on a tablet, sixteen by ten, and elsewhere in other
+ * shapes. Since 17.12.2026 (the Designer) any shape is taken: each client crops it by its focus for each place.
+ * Wide and tall enough that a sixteen by ten frame cut anywhere in it is still 960 by 600, as before.
+ */
 export const MIN_PICTURE_WIDTH = 960;
-export const PICTURE_ASPECT = 16 / 10;
-export const ASPECT_TOLERANCE = 0.02;
+export const MIN_PICTURE_HEIGHT = 600;
 
 const ascii = (bytes: Uint8Array, at: number, length: number) =>
   String.fromCharCode(...bytes.subarray(at, at + length));
@@ -97,17 +99,16 @@ export function imageSize(bytes: Uint8Array): ImageSize | null {
   return null;
 }
 
+/** `not_16_10` is no longer given (17.12.2026); kept so an older client still knows the word. */
 export type PictureRefusal = "missing" | "not_image" | "too_small" | "not_16_10";
 
 export type PictureJudgement = { ok: true; size: ImageSize } | { ok: false; why: PictureRefusal };
 
-/** Whether an upload can be a section's picture. The client crops; this only checks it did. */
+/** Whether an upload can be a section's or topic's picture: any shape, big enough. */
 export function judgePicture(bytes: Uint8Array | null): PictureJudgement {
   if (bytes === null) return { ok: false, why: "missing" };
   const size = imageSize(bytes);
   if (size === null || size.width === 0 || size.height === 0) return { ok: false, why: "not_image" };
-  if (size.width < MIN_PICTURE_WIDTH) return { ok: false, why: "too_small" };
-  const off = Math.abs(size.width / size.height / PICTURE_ASPECT - 1);
-  if (off > ASPECT_TOLERANCE) return { ok: false, why: "not_16_10" };
+  if (size.width < MIN_PICTURE_WIDTH || size.height < MIN_PICTURE_HEIGHT) return { ok: false, why: "too_small" };
   return { ok: true, size };
 }

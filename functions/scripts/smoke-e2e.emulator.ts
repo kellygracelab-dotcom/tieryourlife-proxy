@@ -729,7 +729,7 @@ describe("the proxy under the demo emulators", () => {
   it("keeps a topic picture's credit while the picture stays", async () => {
     const owner = await ownerToken();
     const { owner: { uid } } = await seed();
-    // A topic picture is at least 960 px wide and 16:10: a black 960 x 600 PNG in the owner's own folder.
+    // A topic picture is at least 960 x 600, any shape since 17.12.2026: a black 960 x 600 PNG in the owner's own folder.
     const pictureId = `topic-${Date.now().toString(36)}`;
     await getStorage(initializeApp({ projectId: PROJECT }, "smoke-topic-picture")).bucket(`${PROJECT}.appspot.com`)
       .file(`users/${uid}/pictures/${pictureId}`).save(blankPng(960, 600), { contentType: "image/png", resumable: false });

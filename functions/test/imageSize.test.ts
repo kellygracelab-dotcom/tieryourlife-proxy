@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { imageSize, judgePicture, MIN_PICTURE_WIDTH } from "../src/imageSize";
+import { imageSize, judgePicture, MIN_PICTURE_HEIGHT, MIN_PICTURE_WIDTH } from "../src/imageSize";
 
 const bytes = (...parts: (number[] | string)[]) =>
   Buffer.concat(parts.map((part) => (typeof part === "string" ? Buffer.from(part, "latin1") : Buffer.from(part))));
@@ -89,15 +89,15 @@ describe("judgePicture", () => {
     assert.deepEqual(judgePicture(png(0, 0)), { ok: false, why: "not_image" });
   });
 
-  it("says when it is too narrow", () => {
+  it("says when it is too narrow or too low for a sixteen by ten frame of 960 by 600", () => {
     assert.deepEqual(judgePicture(png(MIN_PICTURE_WIDTH - 16, 590)), { ok: false, why: "too_small" });
+    assert.deepEqual(judgePicture(png(MIN_PICTURE_WIDTH - 1, 2000)), { ok: false, why: "too_small" });
+    assert.deepEqual(judgePicture(png(4000, MIN_PICTURE_HEIGHT - 1)), { ok: false, why: "too_small" });
   });
 
-  it("allows two percent either side of sixteen by ten, and no more", () => {
-    assert.equal(judgePicture(png(1600, 1016)).ok, true);
-    assert.equal(judgePicture(png(1600, 985)).ok, true);
-    assert.deepEqual(judgePicture(png(1600, 1040)), { ok: false, why: "not_16_10" });
-    assert.deepEqual(judgePicture(png(1600, 1200)), { ok: false, why: "not_16_10" });
-    assert.deepEqual(judgePicture(png(1600, 900)), { ok: false, why: "not_16_10" });
+  it("takes any shape since 17.12.2026, sixteen by ten as before (the Designer)", () => {
+    for (const [width, height] of [[1600, 1000], [1600, 1040], [1600, 1200], [1600, 900], [1200, 1200], [960, 1440], [3000, 600], [MIN_PICTURE_WIDTH, MIN_PICTURE_HEIGHT]]) {
+      assert.deepEqual(judgePicture(png(width!, height!)), { ok: true, size: { format: "png", width, height } }, `${width}x${height}`);
+    }
   });
 });

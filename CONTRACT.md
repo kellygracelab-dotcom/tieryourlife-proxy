@@ -107,7 +107,7 @@ canonical Storage addresses, their shared catalogue copies included
 | Waiting section proposals per account | 3 | `MAX_PENDING_SECTIONS_PER_ACCOUNT` |
 | Section proposals per account per 24 h | 10 | `MAX_PROPOSALS_PER_DAY` |
 | Decline note | 300 | `MAX_DECLINE_NOTE_LENGTH` |
-| Section or topic picture | JPEG, PNG or WebP, at least 960 px wide, 16:10 ±2 % | `imageSize.ts` |
+| Section or topic picture | JPEG, PNG or WebP, at least 960 px wide and 600 px high, any shape (since 17.12.2026; 16:10 ±2 % before): each client crops it by its `pictureFocus` for each place, by the `width` and `height` stored with it | `imageSize.ts` |
 | House translations, and staff's of a person's list | 2000 per locale, 200 characters a side, the list document 1 000 000 bytes with them | `editorial.ts` |
 | Picture search query | 2–100 characters (longer is cut to 100), page 1–20; a `q` over 500 characters on any `/lists` route is `400 QUERY_TOO_LONG` (since 19.11.2026) | `pictureSearch.ts`, `MAX_QUERY_SENT` |
 | A segment of a `/lists` path (an id, a uid, a word) | 200 characters, else `404 NOT_FOUND` (since 19.11.2026; was a 503) | `MAX_SEGMENT` |
@@ -543,7 +543,7 @@ Erasing an account takes its likes off the counts, and its rankings with their l
 
 **`GET /lists/sections/proposals`**: account, not banned. What the caller may still propose: `200 {pending, maxPending, proposalsToday, maxPerDay, refusal: null | "TOO_MANY_PENDING" | "TOO_MANY_PROPOSALS"}`. Asked before uploading a picture for a proposal that would be refused.
 
-**`POST /lists/sections/proposals`**: account, not banned. Body `{name, icon?, fileUnder, pictureId}`: `icon` one of the offered Material Symbols (default `category`), `fileUnder` an open section where the lists wait meanwhile, `pictureId` the caller's own picture (copied into a private folder at once). `201 SectionView`. Refusals, all `{error, code, detail?}`: `400 BAD_NAME`, `400 {code: "NAME_TAKEN", id, detail}`, `400 BAD_ICON`, `400 BAD_FILE_UNDER`, `400 {code: "BAD_PICTURE", why, detail}` (`why`: `missing`, `not_image`, `too_small`, `not_16_10`), `400 TOO_MANY_PENDING`, `429 TOO_MANY_PROPOSALS`.
+**`POST /lists/sections/proposals`**: account, not banned. Body `{name, icon?, fileUnder, pictureId}`: `icon` one of the offered Material Symbols (default `category`), `fileUnder` an open section where the lists wait meanwhile, `pictureId` the caller's own picture (copied into a private folder at once). `201 SectionView`. Refusals, all `{error, code, detail?}`: `400 BAD_NAME`, `400 {code: "NAME_TAKEN", id, detail}`, `400 BAD_ICON`, `400 BAD_FILE_UNDER`, `400 {code: "BAD_PICTURE", why, detail}` (`why`: `missing`, `not_image`, `too_small`; `not_16_10` no longer since 17.12.2026, any shape at least 960 × 600 is taken), `400 TOO_MANY_PENDING`, `429 TOO_MANY_PROPOSALS`.
 
 **`DELETE /lists/sections/proposals/{id}`**: account, not banned; the proposer's own. A waiting proposal is withdrawn; a declined or merged one's notice is put away. Answers:
 - `200 {outcome: "withdrawn", status: "declined"}`: a withdrawn proposal is kept as declined; its lists stop waiting and stay where they were filed.
