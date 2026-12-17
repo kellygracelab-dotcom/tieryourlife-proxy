@@ -503,10 +503,12 @@ export type ProposalRefusal =
   | { code: "BAD_FILE_UNDER" }
   | { code: "BAD_PICTURE"; why: "missing" }
   | { code: "TOO_MANY_PENDING" }
-  | { code: "TOO_MANY_PROPOSALS" };
+  | { code: "TOO_MANY_PROPOSALS" }
+  | { code: "INVALID"; detail: "pictureFocus" };
 
 export type ProposalDecision =
-  | { ok: true; name: string; icon: string; fileUnder: string; pictureId: string }
+  /** `pictureFocus` (since 17.12.2026): which part of the whole picture shows; absent for the centre. */
+  | { ok: true; name: string; icon: string; fileUnder: string; pictureId: string; pictureFocus?: CoverFocus }
   | ({ ok: false } & ProposalRefusal);
 
 export interface ProposalInput {
@@ -533,7 +535,10 @@ export function decideProposal({ body, callerUid, sections }: ProposalInput): Pr
   const pending = sections.filter((one) => one.proposerUid === callerUid && one.status === "pending").length;
   if (pending >= MAX_PENDING_SECTIONS_PER_ACCOUNT) return { ok: false, code: "TOO_MANY_PENDING" };
   if (!isPictureId(source.pictureId)) return { ok: false, code: "BAD_PICTURE", why: "missing" };
-  return { ok: true, name, icon, fileUnder: fileUnder.id, pictureId: source.pictureId };
+  // Any shape since 17.12.2026: the proposer uploads the whole picture and says which part shows.
+  const focus = source.pictureFocus === undefined ? null : readFocus(source.pictureFocus);
+  if (focus === "invalid") return { ok: false, code: "INVALID", detail: "pictureFocus" };
+  return { ok: true, name, icon, fileUnder: fileUnder.id, pictureId: source.pictureId, ...(focus === null ? {} : { pictureFocus: focus }) };
 }
 
 export interface SectionEdits {

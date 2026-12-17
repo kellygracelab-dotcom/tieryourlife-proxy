@@ -318,6 +318,13 @@ describe("decideProposal", () => {
     assert.deepEqual(propose(), { ok: true, name: "Street food", icon: "local_cafe", fileUnder: "food", pictureId: "pic_1" });
   });
 
+  it("takes which part of the whole picture shows, and refuses a focus out of range (17.12.2026)", () => {
+    const focused = propose({ pictureFocus: { x: 0.3, y: 0.7, zoom: 1.5 } });
+    assert.deepEqual(focused.ok && (focused as { pictureFocus?: unknown }).pictureFocus, { x: 0.3, y: 0.7, zoom: 1.5 });
+    assert.equal("pictureFocus" in propose({ pictureFocus: null }), false);
+    assert.deepEqual(propose({ pictureFocus: { x: 2, y: 0.5 } }), { ok: false, code: "INVALID", detail: "pictureFocus" });
+  });
+
   it("gives a proposal without an icon the default one", () => {
     assert.equal(propose({ icon: undefined }).ok && (propose({ icon: undefined }) as { icon: string }).icon, DEFAULT_ICON);
   });
