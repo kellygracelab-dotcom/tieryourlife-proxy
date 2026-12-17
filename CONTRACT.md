@@ -134,13 +134,13 @@ All routes: App Check and user, except the guest reads (Access, above): the feed
 - `author`: a uid. An anonymous list never appears on its author's page.
 - `topic`: a topic id. With a topic, `category` is ignored (since 14.11.2026): a topic decides its lists' section itself, so the website (which sends both) and the app (which sends the topic alone) are shown the same lists, in the same order.
 - `q`: search words (lower-cased, cut to 80). A list matches when its search keys hold every word; keys cover the title in every language once the search sweep has run. A `q` with no usable word answers `{lists: [], nextCursor: null}`.
-- `sort`: `recent` (default, by `updatedAt`) or `popular` (by `takeCount`; since 23.11.2026 lists taken as often go by `updatedAt`, newest first, instead of by document id).
+- `sort`: `recent` (default, by `updatedAt`) or `popular` (since 17.12.2026 by the daily score's `popularKey`, **The Community tab** below; before, by `takeCount`, and since 23.11.2026 lists taken as often by `updatedAt`, newest first).
 - `following=1`: only lists by followed authors, followed topics and followed sections (an anonymous list arrives by topic or section, never by author).
 - `after`: the `nextCursor` of the page before.
 
-Answer `200 {lists: ListSummary[], nextCursor: string | null}`, plus `followingNobody: true` when `following=1` and the caller follows nothing. Lists under review are left out, and so are lists waiting for approval (**Approval before the feed** below). **Cursor:** without `following=1` it is the last list's id; with it, `"<updatedAt or takeCount>:<id>"`. A short page is the last; a full page may be followed by an empty one. `409 CURSOR_GONE` when the list an id cursor names was taken down meanwhile: start again from the top.
+Answer `200 {lists: ListSummary[], nextCursor: string | null}`, plus `followingNobody: true` when `following=1` and the caller follows nothing. Lists under review are left out, and so are lists waiting for approval (**Approval before the feed** below). Without `category`, `topic`, `author` and `q`, lists kept off the home page (`offHome`, since 17.12.2026) are left out too. **Cursor:** without `following=1` it is the last list's id; with it, `"<updatedAt or takeCount>:<id>"`. A short page is the last; a full page may be followed by an empty one. `409 CURSOR_GONE` when the list an id cursor names was taken down meanwhile: start again from the top.
 
-**`GET /lists?fresh=1`** (since 23.11.2026; how clients show it revised the same day, `_coordination/community-order-2026-11-23/DECISION.md`, «Пересмотр 23.11»): people's new lists, shown **on top of Popular** on the website's home and in the app's Popular chip, marked «New». Every other parameter is ignored. Answer `200 {lists: ListSummary[]}`, at most 12, no cursor and no pages, `Cache-Control: no-store`. The server applies the rule once for both clients: lists by people (not the house's `tyl-editorial`, not anonymous, not under review, the author not banned) published (`publishedAt`, the first publication: republishing or editing does not move it) in the last 14 days, newest first (the newest 300 publications of the window are looked at); at least 8 cards, at least 80% of them with a picture, and a cover or at least 4 collage pictures; at most 3 lists of one author, authors taking turns (every author's newest, then every author's second, and so on, the author who published last first). **Clients** show the first **up to 4** of `lists`, in the answer's order, above the first page of `GET /lists?sort=popular`, **from 1 list** (none: Popular as before; an error here never blocks Popular), and **drop those ids from every Popular page**, the first and each «Show more». Popular's own pages and cursor are unchanged: the cursor is the last id of the server's page, not of the page shown, and a page shown shorter than 20 is fine (`nextCursor` decides). Counted as `home.fresh` when the answer had 1 or more lists. Old clients never send `fresh` and see the feed as before. The numbers are a start, to be looked at again after two or three weeks.
+**`GET /lists?fresh=1`** (since 23.11.2026; how clients show it revised the same day, `_coordination/community-order-2026-11-23/DECISION.md`, «Пересмотр 23.11»): people's new lists, shown **on top of Popular** on the website's home and in the app's Popular chip, marked «New». Every other parameter is ignored. Answer `200 {lists: ListSummary[]}`, at most 12, no cursor and no pages, `Cache-Control: no-store`. The server applies the rule once for both clients: lists by people (not the house's `tyl-editorial`, not anonymous, not under review, the author not banned) published (`publishedAt`, the first publication: republishing or editing does not move it) in the last 30 days (14 before 17.12.2026), not taken out of New or kept off the home page by staff (**The Community tab** below), newest first (the newest 300 publications of the window are looked at); at least 8 cards, at least 80% of them with a picture, and a cover or at least 4 collage pictures; at most 3 lists of one author, authors taking turns (every author's newest, then every author's second, and so on, the author who published last first). **Clients** show the first **up to 4** of `lists`, in the answer's order, above the first page of `GET /lists?sort=popular`, **from 1 list** (none: Popular as before; an error here never blocks Popular), and **drop those ids from every Popular page**, the first and each «Show more». Popular's own pages and cursor are unchanged: the cursor is the last id of the server's page, not of the page shown, and a page shown shorter than 20 is fine (`nextCursor` decides). Counted as `home.fresh` when the answer had 1 or more lists. Old clients never send `fresh` and see the feed as before. The numbers are a start, to be looked at again after two or three weeks.
 
 **`GET /lists/{id}`**: `200 ListSummary + {tiers: PublishedTier[], items: PublishedItem[], translations, picturesFrom, underReview, revision, coverAttribution?}`. `revision` (since 14.11.2026): the list's revision, **List revision** below. `coverAttribution`: the house editor's credit for the cover (**Editor's credit** below), only on a house list that has one. `picturesFrom`: the ids of the lists whose pictures this one holds copies of, as `published/{id}/{original}-{name}`; a client editing its own list sends those addresses back as they are, and copies everything else in its folder as its own photos. `404 NOT_FOUND` when there is none, or it is under review and the caller is neither staff nor its author. `underReview` says whether it is out of the feed. `awaitingApproval: true` (since 26.11.2026) when it waits for approval: it opens for everybody all the same. Its author alone (since 29.11.2026, **Updates held for staff** below) reads an Update of it waiting for staff as the list, with `updateUnderReview: true` and that Update's `revision`; after a refusal, until they publish again, the list as everybody sees it with `updateRefused: {reason, at}` (`at` in ms). Everybody else reads the approved list and neither field.
 
@@ -264,8 +264,8 @@ Words of 20 characters or more go to the Natural Language classifier. It never r
 
 **Approval before the feed** (since 26.11.2026, Danylo's decision). A new list (`POST /lists`) of an ordinary account is stored with `awaitingApproval: true` and is in no feed until staff approve it: not in `GET /lists` (New, Popular, sections, topics, search, Following), not in `?fresh=1`, not in a section's collage or the suggested authors. Its link (`GET /lists/{id}`, the website's `/l/{id}`) opens at once and its author may share it. Lists by the owner, a moderator and the house (`tyl-editorial`) never wait, and neither does a ranking. Replacing a list (`POST /lists/{id}`) never makes it wait; replacing one that still waits keeps it waiting. This is not `underReview`: SafeSearch, the wording check, reports and holds work as before and on top of it. A section's or topic's list count still counts a waiting list. Lists published before the switch have no mark and count as approved.
 - The switch: Firestore `config/feedApproval` `{on: boolean}`, read at most every 30 s per instance. No document, or one that cannot be read, is on. Off, new lists go straight to the feed; lists already waiting stay in the queue until approved or taken down.
-- **`GET /lists/admin/approvals`**: staff. The queue, the longest waiting first (up to 300): `200 {lists: (ListSummary + {publishedAt: ms, underReview, publishedBy})[]}`; `ListSummary` has the cover, the title, the author and `itemCount`.
-- **`POST /lists/{id}/approve`**: staff. Lets the list into the feed: `204`, also for a list that waits no more (a second click does nothing). `404 NOT_FOUND`. Writes the `auditLog` row `list.approve` with `{before: {awaitingApproval: true}, after: {awaitingApproval: false}}` and stores `approvedAt`, `approvedBy` on the list. To remove a waiting list instead: `POST /lists/{id}/takedown` with an optional `ban`, as above.
+- **`GET /lists/admin/approvals`**: staff. The queue, the longest waiting first (up to 300): `200 {lists: (ListSummary + {publishedAt: ms, underReview, publishedBy, hint, offHome})[]}`; `ListSummary` has the cover, the title, the author and `itemCount`. `hint` and `offHome` since 17.12.2026 (**The Community tab** below).
+- **`POST /lists/{id}/approve`**: staff. Body `{offHome?: true}` since 17.12.2026 («Approve, not for the home page», **The Community tab** below). Lets the list into the feed: `204`, also for a list that waits no more (a second click does nothing). `404 NOT_FOUND`. Writes the `auditLog` row `list.approve` with `{before: {awaitingApproval: true}, after: {awaitingApproval: false}}` and stores `approvedAt`, `approvedBy` on the list. To remove a waiting list instead: `POST /lists/{id}/takedown` with an optional `ban`, as above.
 
 **Updates held for staff** (since 29.11.2026, Danylo's decision; `functions/src/updateReview.ts`). An Update (`POST /lists/{id}`) of a list people can see waits for staff when either holds:
 - its words (title, tier names and captions, card titles, as the wording check reads them) score `sexual` at or above `WORTH_A_LOOK` (0.6) in Natural Language moderation;
@@ -348,6 +348,133 @@ A token is forgotten when FCM says it is no longer valid, when it was not regist
 - **`POST /lists/admin/search-waits`**: owner only. Body `{q: string[] (1–10 searches, as listed), listId (a list in the feed), title? (≤ 40), body? (≤ 120), confirm: true}`. Each person waiting for any of them gets one `search-ready` push on their devices with «Lists you asked for» on: `{type: "search-ready", id, listId, listTitle, query, title?, body?}`. Without `title`/`body` the app writes «We made it: {listTitle}» / «The list you looked for is ready. Tap to rank it.» in its own language; with them, the owner's words as they are. Tapping opens the list. Then their waits are closed (`ready` for the website) and the searches marked notified, whether a phone took it or not. `200 {id, people, devices, sent, failed, removed}`; `409 NOBODY_WAITS`; `400 INVALID` (`detail` `q` | `listId` | `title` | `body` | `confirm`); `503 PUSH_NOT_ALLOWED` (nothing closed). Logged as `push.send` with `to: "searchers"`.
 
 **Sending needs a grant.** Until the functions' service account may send through FCM (`cloudmessaging.messages.create`), every sending answers `503 PUSH_NOT_ALLOWED` and logs the ERROR line `PUSH_NOT_ALLOWED`; the summary waits and tries again; no token is forgotten for it. In the emulator nothing is sent and every device counts as reached.
+
+### The Community tab: New, the home page, Staff pick, Popular and list statistics
+
+Since 17.12.2026. The rules are Marketing's decision `_coordination/marketing-feed-curation-2026-12-17/DECISION.md`, and the admin screens are the Designer's BRIEF v2 in `_coordination/designer-feed-admin-2026-12-17/BRIEF.md`. The code is in `functions/src/feedMarks.ts` (marks, score, order, words), `functions/src/listStats.ts` (figures) and `functions/src/freshRow.ts` (New). Staff means the owner or a moderator. A moderator who asks for anything marked as the owner's alone gets `403 NOT_YOURS` `detail: "owner_only"`.
+
+**Fields on `publishedLists/{id}`.** These are written only by staff or by the daily score, never by a publication. An Update or a republish keeps them and they never move `revision`, `updatedAt` or `publishedAt`. Web's `/api/home`, which reads Firestore itself, follows the same rules:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `offNew` | `true` or absent | «Remove from New». The list is not in `GET /lists?fresh=1` and is everywhere else as before. Nothing tells the author. |
+| `offHome` | `true` or absent | «Keep off the home page». The list is not in New, not in the feed's top (Featured), and not in `GET /lists` without `category`, `topic`, `author` and `q` (the Community feed and the website's home, under either `sort`). It is still in its section (`?category=`), its topic, search, Following, its author's page and by its address. Nothing on the list says so. |
+| `staffPick` | `true` or absent | «Staff pick». Only a person's list can have it, never a house list's (`tyl-editorial`), and it does not count while `offHome` is set. |
+| `houseShelf` | integer 1–9999 or absent | A house list's place among its equals in Popular, lower first. Hidden. Marketing's number, set by the owner. |
+| `popularScore` | integer ≥ 0 | Points over the 30 whole UTC days before the last run. |
+| `popularPlace` | integer ≥ 1 or `null` | The place in the home page's Popular at the last run, among lists in the feed and not `offHome`, Featured ones included. `null` when the list has none (out of the feed, kept off the home page, or new since the run). |
+| `popularKey` | string | The order of Popular: sort descending. Every list has one: a new publication gets `popularScore: 0`, `popularPlace: null` and its key at once. |
+
+**ListSummary** carries `staffPick: true` on such a list (absent otherwise) wherever lists are answered: the feed, New, Following, one list, an author's page, `/lists/mine` and the admin lists. Clients show one chip on a tile, in this order of precedence: `featured` (Featured), then `staffPick` (Staff pick), then New. On a list's page the same chip goes under the title, beside the author. The chip's text is at most 12 characters; the 11 languages are in BRIEF v2, section 7. No other mark is ever in an answer to readers. Old clients ignore the field.
+
+**New.** `GET /lists?fresh=1` as before, with two changes:
+- the window is **30 days** of `publishedAt`, where it was 14;
+- lists with `offNew` or `offHome` are left out.
+
+The other rules and the client rules (show up to 4, from 1) are unchanged. There is no manual «add to New». Featured is the way to put a list first.
+
+**Popular.** `GET /lists?sort=popular`, with or without `category`, `topic` or `author`, orders by `popularKey` descending once the score has run (`config/popularScore` `{ready: true}`, read at most once a minute). Before that, for one request if the index is still building, and for a cursor list that has no key yet, it orders by `takeCount` and then `updatedAt` as before. The cursor is unchanged (the last id). **Web's `/api/home` switches on the same flag**, so its first page and the Proxy's next pages always share one order. `following=1` keeps its own order (`takeCount`). Search keeps Firestore's order.
+
+The score is recomputed once a day by the scheduled function `scorePopular` at 00:20 UTC, in europe-west1. It covers the 30 whole UTC days before the run day (today never counts) and gives:
+- **3 points** for each person who took the list;
+- **5 points** for each ranking of it published for the first time;
+- **1 point for every 20 openings**, at most 3.
+
+Who counts is decided as the figures below are counted. Ties are broken in this order:
+1. a Staff pick;
+2. a house list with a shelf, lower shelf first;
+3. a list that looks like a shop window, by New's rule: at least 8 cards, at least 80% of them with a picture, and a cover or at least 4 collage pictures;
+4. the rest.
+
+Within each group, the newer `publishedAt` (the first publication) comes first. An edit or an Update moves nothing. A Staff pick or a shelf changes `popularKey` at once; the score changes only at the next run.
+
+`popularKey` is `SSSSSSSS.G.HHHHH.TTTTTTTTTTT`:
+- `S`: the score, 8 digits;
+- `G`: the group, 3 Staff pick, 2 house with a shelf, 1 shop window, 0 the rest;
+- `H`: `10000 - shelf` for group 2, `00000` otherwise;
+- `T`: `publishedAt` in whole seconds, 11 digits.
+
+All parts are zero-padded, so comparing the strings orders the lists. A reader such as `/api/home` may sort by the key alone: `orderBy("popularKey", "desc")`, then drop lists that are not in the feed (`underReview`, `awaitingApproval`) and, on the home page, lists with `offHome`. Indexes: `popularKey` alone, and with `category`, `topicId`, `authorUid`, and `authorUid` + `category`.
+
+**Who approves «Keep off the home page».** Approval before the feed is on in production: `config/feedApproval` is absent, and absent means on. So a moderator decides when approving (`POST /lists/{id}/approve` below). While approval is off, a new list of an ordinary account is published with `offHome: true` when its title or a card's title has the words of an adult topic. Staff can show it again.
+
+The words cover four topics, matched as whole words in the app's languages, with a few spaceless Japanese ones:
+- alcohol;
+- tobacco, vapes and nicotine;
+- drugs, cannabis included;
+- gambling and betting.
+
+Energy drinks are not among them. Words that mean something else too are left out: Polish «ale», «droga» and «wina», «вина» (also «guilt»), «азарт» and «ставки», «sake», «slots», the surname «Kumar». A hint is never a decision.
+
+**Admin routes** (`/lists/admin/...`). Every one is staff only and answers `Cache-Control: no-store`:
+- **`PUT /lists/admin/marks/{id}`** `{offNew?, offHome?, staffPick?, houseShelf?}`: booleans, and `houseShelf` 1–9999 or `null`. Only what is sent changes, and at least one field must be sent. `houseShelf` is the owner's alone.
+  - Answer `200 StaffListRow` (below).
+  - `400 INVALID` `detail` names the field (`body` when nothing usable was sent).
+  - `404 NOT_FOUND`.
+  - `409 HOUSE_LIST` for a Staff pick on a house list, `409 NOT_HOUSE` for a shelf on a person's list, `409 OFF_HOME` for a Staff pick on a list kept off the home page.
+  - Keeping a list off the home page also removes its Staff pick. The menu item shows its opposite once on: «Remove from New» / «Put back in New», «Keep off the home page» / «Show on the home page», «Make it a Staff pick» / «Remove Staff pick».
+  - Each change writes the `auditLog` row `list.mark` with the marks before and after.
+- **`GET /lists/admin/kept-out`**: `200 {lists: StaffListRow[]}` (by title, up to 200 of each mark). These are the lists with `offNew` or `offHome`, for the chips «Kept out of New».
+- **`GET /lists/admin/list-stats`**: the table «List stats». Query, all optional:
+  - `period=7|30|90|all` (default 30, up to and including today, so the last day is partial), or `from=YYYY-MM-DD&to=YYYY-MM-DD` (at most 731 days, `to` not after today);
+  - `who=all|people|house`;
+  - `section=`;
+  - `mark=staffPick|offNew|offHome|shelf|new|featured` (`new`: in New's first 4 now; `featured`: on the top now);
+  - `sort=opened|took|rankings|share|score|change|published|title` (default `opened`), `order=desc|asc`;
+  - `offset=` (default 0), `limit=` (default 50, at most 500).
+
+  The answer is `200 {period: {from, to, todayIsPartial}, previous: {from, to} | null, summary, previousSummary, total, lists: (StaffListRow + Figures + {inNew, featured})[], nextOffset, score: {ranAtMs, from, to}, countedFrom}`:
+  - `previous` is the same number of days just before; `all` has none, and its `previous`/`previousSummary` are `null`.
+  - `summary` (BRIEF v2's five numbers): `{publishedByPeople, passedIntoNew, authors, openedPeople, openedHouse, listsTaken, lists, openedFromNew, openedFromFeatured}`. `passedIntoNew` counts the lists published by people in the period that were in New on some day of it; `lists` is every published list.
+  - A list that is no longer published is a row only while it has figures in the period: `title: "(withdrawn)"`, `withdrawn: true`, `list: null`.
+  - `countedFrom` is the first day counted as below; the days before it are estimates.
+  - `400 INVALID` `detail` names the parameter.
+- **`GET /lists/admin/list-stats/{id}`** with the same period parameters: the page of one list. `200 StaffListRow + Figures + {period, previousPeriod, days}`:
+  - `days` is the last 90 days, oldest first: `{day, opened, took, rankings, fromNew, fromFeatured, inNew, featured, place, estimated?}`;
+  - `inNew` and `featured` give the background bands on the chart (light blue and yellow), and `place` the list's place that day.
+  - `404 NOT_FOUND` when neither the list nor its figures exist.
+- **`POST /lists/admin/popular/run`**: owner. Runs the daily score now and answers `{ready, ranAtMs, day, from, to, lists, placed, changed, keylessFailed, backfilled, countedFrom, openersSwept}`. `ready` stays false while a list that never had a key could not be given one (`keylessFailed`), so no list falls out of Popular. The estimated days are claimed once in `config/popularBackfill` before they are written, so two runs never write them twice.
+- **`POST /lists/admin/picture-checks`** `{urls: string[]}` (1–60): a short check of section and topic pictures for the tab «Pictures». The answer is `200 {checks: ({url, check: {width, height, luminance, dim, narrow, ok}} | {url, check: null, why: "not_ours" | "unreadable"})[]}`, in the order asked:
+  - `narrow` means narrower than 1200 px; `dim` means a mean luminance (0 black to 1 white) under 0.25; `ok` means neither.
+  - Only the service's own `sections/…` and `topics/…` pictures are read (`not_ours` otherwise).
+  - Each picture is checked once and kept in `pictureLooks/{sha1(path)}`, since a stored picture never changes under its address.
+  - `400 INVALID` `detail: "urls"`.
+  - A picture's focus point is the existing `pictureFocus` `{x, y, zoom}` on `PATCH /lists/sections/{id}` and `/lists/topics/{id}`. It is answered with the picture, and clients apply it as `object-position` / `Alignment`.
+
+**Marks**: `{offNew, offHome, staffPick, houseShelf, house, popularScore, popularPlace}`, also answered as `marks` on each row of `GET /lists/admin/lists` and `GET /lists/admin/feed-top`, for the list menu's state.
+
+**StaffListRow**: `{id, title, withdrawn, list: ListSummary | null, house, offNew, offHome, staffPick, houseShelf: number | null, popularScore: number | null, popularPlace: number | null, publishedAt: ms | null, underReview?, awaitingApproval?}`. `houseShelf` is shown («shelf N») and never edited in the admin. `GET /lists/editorial` (House lists) also answers `houseShelf` on each list.
+
+**Figures**: `{opened, took, rankings, share, fromNew, fromFeatured, previous: {opened, took, rankings, share, place} | null, placeChange}`:
+- `share` is `(took + rankings) / opened`, at most 1, to three places, or `null` under 20 openings (shown as a dash);
+- `placeChange` is the place at the end of the period before minus the place now (up is positive), or `"new"` when the list had no place then, or `null`.
+
+A zero is a zero; `null` means the figure is not counted.
+
+**What the figures count** (`listStats/{listId}` `{listId, d: {"YYYY-MM-DD": {opened?, took?, rankings?, fromNew?, fromFeatured?, inNew?, featured?, place?, estimated?}}, total: {opened, took, rankings}}`, server only, kept):
+- **opened**: people who opened the list (`GET /lists/{id}` answered `200`), each once per list and UTC day:
+  - an account, or a guest account, counts by its uid;
+  - a website reader without a token counts by a hash of the day, the address and the browser;
+  - the list's author, the owner, moderators and the house never count;
+  - neither do crawlers and link previews (by User-Agent: bots, `facebookexternalhit`, `HeadlessChrome`, `curl`, …) or a client's own service reads, which send `X-TYL-Service: <any>`;
+  - `?from=new|featured` on `GET /lists/{id}` says where a reader opened it; the other values (`popular`, `section`, `search`, `link`) are kept for later.
+  - Who has been counted is kept in `listOpeners/{day}_{listId}_{hash}` `{day}`, where the hash is of the uid or the guest's key. It names nobody, and `scorePopular` deletes it after two days.
+- **took**: people who took the list (`POST /lists/{id}/taken`), guests included, each once per list ever, never its author or the team. `listTakers/{listId}_{uid}` `{listId, uid, day}` is deleted when the account is erased; like `takes`, a guest's stays after the guest sweep. «Took» means this everywhere in the admin. The list's public `takeCount` stays as it was: accounts old enough to count, used for hiding and in old clients.
+- **rankings**: people who published a ranking of the list (`POST /lists` as a ranking or `PUT /lists/{id}/rankings/mine`), each once per list ever (deleting it and ranking again counts nothing), never its author or the team. `listRankers/{listId}_{uid}` `{listId, uid, day}`, deleted when the account is erased.
+- **inNew / featured / place**: written by `scorePopular` for the run day: the list was among New's first 4, on the feed's top, or at that place of Popular.
+- **estimated**: the days from 20.11.2026 to the day before counting began, filled once by the first run from the old per-list counters (`statsTop/{day}/lists`: every opening and every take press, the team's included) and from the rankings' dates (authors and the team left out). They are shown with `estimated: true` and are never counted again.
+
+copies, follows and likes are not figures of a list. People follow authors and topics, and likes are on rankings.
+
+**Usage statistics** (`GET /lists/admin/stats`) now names every list row: titles beyond the 50th too, and `title: "(withdrawn)"` with `withdrawn: true` for a list no longer published. Its `views` and `takes` stay the raw counts (every opening, every press).
+
+**Approval.** `POST /lists/{id}/approve` accepts the body `{offHome: true}` for «Approve, not for the home page»: it approves the list and keeps it off the home page in one call (`400 INVALID` `detail: "offHome"` for a non-boolean). On a list approved already, it only keeps it off. `GET /lists/admin/approvals` adds to each list:
+- `hint: {topic: "alcohol" | "tobacco" | "drugs" | "gambling", word} | null`, the words the server found. The admin shows a yellow chip «Alcohol?» (by topic) beside the title.
+- `offHome`.
+
+**Featured.** `PUT /lists/admin/feed-top` answers `409 OFF_HOME` (`detail`: the id) for a new list kept off the home page. A list chosen before and kept off later stays in the choice, but `GET /lists/admin/feed-top` shows it `shown: false`, and no feed shows it on top.
+
+**Release.** All of this went out in one release, so «Keep off the home page» and New's 30 days are not split. Popular turns to the score at the first run of `scorePopular`, at 00:20 UTC after the release, for the Proxy and for Web's `/api/home` alike (both read `config/popularScore.ready`).
 
 ### Rankings
 
@@ -444,7 +571,7 @@ Repeating a dismissal answers the same.
 
 Lists the house publishes, stored under author `tyl-editorial`, always anonymous, read like any other list.
 
-**`GET /lists/editorial?after=`**: staff. `200 {lists: ListSummary[], nextCursor}`; cursor is the last id; `409 CURSOR_GONE`.
+**`GET /lists/editorial?after=`**: staff. `200 {lists: (ListSummary + {houseShelf: number | null})[], nextCursor}`; cursor is the last id; `409 CURSOR_GONE`. `houseShelf` (since 17.12.2026) is Marketing's shelf in Popular, shown only (**The Community tab**).
 
 **`POST /lists/editorial`**: staff. Publish body as `POST /lists`: `201 {id, topicId, revision}`. No count limit; no classifier. **Our copies first** (since 14.11.2026): a house publication (and its edit, `PUT /lists/editorial/{id}`) is written only when every catalogue picture whose licence lets us keep a copy (a Commons file, an open iNaturalist photo, **Picture attribution** below) has become our copy; a direct Wikimedia address is refused by Wikimedia to some apps. Otherwise nothing is written and the answer is `503` with `Retry-After` and `retryAt` (epoch ms): `{code: "SOURCE_BUSY", busy: ["wikimedia"], retryAt}` when Commons could not be asked about the licences, `{code: "PICTURES_NOT_COPIED", imageUrls, retryAt}` when those pictures could not be copied in time. Send the same body again at `retryAt`; a picture that keeps failing is best replaced. The copies made by an attempt that did not go through are not lost (since 15.11.2026): they wait in the shared folder `published/catalogue/` (**Catalogue pictures on a board**), and the next attempt takes them from there instead of asking Wikimedia again; one nobody uses is removed with the shared copies no board shows after seven days. A picture of another catalogue switched on for copies (**One switch per catalogue** below) never holds a publication: one not copied keeps its catalogue address and the daily upkeep copies it. Anybody else's publication is as before: a picture not copied keeps its catalogue address. The same 19 ranked tiers, `400 TOO_MANY_TIERS`.
 
@@ -800,6 +927,7 @@ Not callable:
 - `houseFill`: answers picture-search jobs that `scripts/house-fill.ts` writes to `houseFillJobs`.
 - `publishAfter` (since 26.11.2026): the work an Update of a published list leaves for after its answer, one job per list and revision in `publishAfterJobs` written by `lists`: every copy credited as the list now is (a later revision's job does that for it), and the copies the list no longer names retired. Tried three times, the second after 5 s and the third after 20 s more; after three failed tries it logs the ERROR line `Publish after failed` and stops, the job kept with `gaveUpAt`; the next Update of the list does both again. A job whose run stopped halfway is taken up again by `copyPicturesSoon` within a quarter of an hour. No retry policy on the function itself. A job is removed once done. No client reads or writes it.
 - `warmPictures` (since 28.11.2026): after a publication or an Update, `lists` queues one job per list and revision (and so do a catalogue copy made later — `copyPicturesSoon`, the daily upkeep, a picture found again at a new address — and the house backfill `npm run catalogue-pictures`, for the pictures new to the list) in `pictureWarmJobs`: `{listId, revision, cards, previews}`, the `published/` bucket paths of its card pictures and of its collage pictures (`previewImages`) that the revision before did not show (at most 300 each). The trigger asks the site, as its pages do, for the list's `collageUrl` read from the list when it runs (when it shows one) and its double size (`&s=2`, 960 by 600), `https://tieryourlife.com/img/400/{path}` for each collage picture, and `/img/200/{path}`, the duel's `/img/800/{path}` and the site's largest `/img/1200/{path}` for each card (800 and `s=2` since 28.11.2026, Web #300; 1200 since 29.11.2026), each picture's address with the site's version `?v=3` as its pages ask it (`?v=2` before the 1200 px catch-up of 28.11.2026), three at a time, 30 s each, User-Agent `TierYourLife-Proxy warm-up`, so the site has made its copies before the first visitor. A cover and the game modes read originals, which need nothing made. No retries; a copy not made is made on its first view, and a list under review answers its collage `404`. One log line `Picture warm-up {listId, revision, collage, asked, ok, failed, failures, ms}`. Each revision is warmed once (since 03.12.2026, Codex audit PX22): a job is queued only when none is there for the list and revision (`create`; otherwise the line `Picture warm-up already queued {listId, revision}`), the trigger takes it in a transaction (`startedAt`) before it asks anything, so an event delivered again logs `Picture warm-up skipped {job, reason: "taken"|"gone"}` and asks nothing, and a done job is kept as its receipt with `doneAt`, `asked`, `ok` and `failed`; the nightly `sweepGuests` deletes jobs queued more than 3 days before (`WARM_RECEIPT_DAYS`), done or not. The warm-up's asks are told from readers' views by its User-Agent on the site's side. Before, the job was deleted when done. Nothing in a publication waits for it or fails with it. Not queued in the emulator. Clients cannot read or write the collection.
+- `scorePopular` (since 17.12.2026): daily at 00:20 UTC, the Popular score, each list's place and the day's New, top and place marks in its figures; once, the estimated days before counting began; then the readers counted once a day are forgotten after two days (**The Community tab** above). One log line `Popular score {ready, ranAtMs, day, from, to, lists, placed, changed, backfilled, countedFrom, openersSwept}`. The owner can run it at once with `POST /lists/admin/popular/run`.
 - `adminSummary` (since 11.12.2026): every 10 minutes, the owner's «Waiting for you» push (**Feed top, the admin's counter and pushes** above). `sweepGuests` also deletes, since then, push tokens not registered for 90 days, search waits past their days, spent phone counts of the owner's pushes, and a swept guest's tokens and waits.
 - `checkUpload` (us-east1, beside the bucket): on every file landing in `users/{uid}/pictures/`, removes it if the account was erased (`erasedAccounts/{uid}`), if its first bytes are not JPEG, PNG, GIF or WebP, or if it is past the day's limit (the account's 2001st upload that UTC day, a guest's 201st since 19.11.2026). Each upload gets its place in the day in one transaction (since 03.12.2026, Codex audit PX14): two uploads racing for the last place get it and the next, so exactly one is kept, and the same file landing twice is counted once. Whether the uploader is a guest is asked of Auth up to three times; when Auth does not answer, the upload is kept. It cannot answer the upload: a client learns the limit beforehand from `GET /lists/pictures/uploads`. A removed file's download URL answers 404, and `keep` or publishing treat the picture as missing.
 
@@ -862,6 +990,7 @@ Nothing is sold or given to advertisers, and no analytics company is involved. N
 | Reports on lists (guests too) and the wording check's notes | `reports/{listId}_{uid}`: reason, note, reporter uid, the list's author | Until staff decide (both decisions delete them) or the reporter's account is erased. |
 | Reports on rankings, authors and faces | `subjectReports`: reason, note, reporter uid, the reported person's uid, name and face | Until staff decide, or the reporter's or the reported account is erased. |
 | Publish holds | `publishHolds/{uid}` | In effect 14 days; deleted by a staff decision or erasure. |
+| Who took or ranked a list, for its figures | `listTakers/{listId}_{uid}`, `listRankers/{listId}_{uid}` `{listId, uid, day}` | Kept; deleted when the account is erased (since 17.12.2026). |
 | Bans | `bans/{uid}` `{until, bannedAt, reason}` | Until the owner lifts it; one that ran out stays as a record. |
 | A ban kept past erasure | `bannedIdentities/{SHA-256 of the verified e-mail and of the Google id}` | Until the ban ends; for ever for a ban for ever. |
 | Staff decisions | `auditLog` `{who, role, what, target, before, after, at}` | Kept; an erased person's name is taken out, the uid stays. |
@@ -873,7 +1002,7 @@ Nothing is sold or given to advertisers, and no analytics company is involved. N
 
 The Proxy's log lines carry no names and no search words, except a uid in three rare lines (a guest's credits moved to an account, the guest sweep of a guest with credits, a failed picture sweep path). The platform logs every request by itself: address, user agent and the URL with its query (a search's words). Cloud Logging's retention is the project's setting, not code.
 
-Records with no person in them, or kept briefly: `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`, `projectSpend` (counts by the month only).
+Records with no person in them, or kept briefly: `listStats` (each list's figures by day, nobody named), `listOpeners` (a hash per reader, list and day, two days), `pictureLooks` (a section's or topic's picture checked), `config/popularScore` (the daily score's last run), `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`, `projectSpend` (counts by the month only).
 
 ### After erasing an account
 
@@ -887,7 +1016,7 @@ The owner checks these in the consoles; until then a page states them as "as the
 
 ## Shapes
 
-**ListSummary**: `{id, title, names, authorUid, authorName, authorNameMissing?, authorPhotoUrl, anonymous, mine?, viewerFollowsAuthor?, tierCounts, category, itemCount, coverImageUrl, coverFocus?, listSource?, previewImages, previewFocus?, collageUrl?, tierColors, topicId, topicName, updatedAt, takeCount, rankingCount, basedOn}`.
+**ListSummary**: `{id, title, names, authorUid, authorName, authorNameMissing?, authorPhotoUrl, anonymous, mine?, viewerFollowsAuthor?, tierCounts, category, itemCount, coverImageUrl, coverFocus?, listSource?, previewImages, previewFocus?, collageUrl?, tierColors, topicId, topicName, updatedAt, takeCount, rankingCount, basedOn, featured?, staffPick?}`. `featured: true` on the feed's top (since 11.12.2026), `staffPick: true` on a Staff pick (since 17.12.2026, **The Community tab**).
 
 `collageUrl` is the public card's collage as one picture, `https://tieryourlife.com/img/collage/{id}.webp?v={version}`. Web renders the stored previews in order at 480 × 300 with their crops and 2 px transparent gaps. A manual HTTPS cover or fewer than two HTTPS previews omits the field. Private boards draw their cover locally. Clients use the supplied URL as an opaque image address and fall back to the previews on error. Existing timestamp links still reach the same renderer, including its review and deletion checks.
 

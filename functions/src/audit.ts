@@ -46,6 +46,8 @@ export const AUDIT_ACTIONS = [
   // The owner's pushes and the feed's top (src/ownerPush.ts, src/feedTop.ts, 11.12.2026).
   "push.send",
   "feed.top",
+  // Staff's marks on a list: Remove from New, Keep off the home page, Staff pick, house shelf (src/feedMarks.ts, 17.12.2026).
+  "list.mark",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

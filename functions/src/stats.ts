@@ -453,9 +453,10 @@ export async function readStatsAnswer(period: StatsPeriod, nowMs: number): Promi
     return out;
   };
   const listRows = ranked(lists!.values(), "views");
-  const titles = await titlesOf(listRows.slice(0, 50).map((row) => String(row.id)), "publishedLists", "title");
+  // Every row named (Marketing, 17.12.2026): after the 50th they used to show ids.
+  const titles = await titlesOf(listRows.map((row) => String(row.id)), "publishedLists", "title");
   const topicRows = ranked(topics!.values(), "opens");
-  const topicNames = await titlesOf(topicRows.slice(0, 50).map((row) => String(row.id)), "topics", "name");
+  const topicNames = await titlesOf(topicRows.map((row) => String(row.id)), "topics", "name");
   const cohortWeeks = [...new Set(days.map(weekOf))].filter((week) => weekStart(week)! >= addDays(period.from, -6));
   return {
     period: { from: period.from, to: period.to, days: span, todayIsPartial: period.to === today, platform: p },
@@ -483,7 +484,8 @@ export async function readStatsAnswer(period: StatsPeriod, nowMs: number): Promi
       accounts: accounts.empty ? null : accounts.docs[0]!.data(),
     },
     top: {
-      lists: listRows.map((row) => ({ id: row.id, title: titles.get(String(row.id)) ?? null, views: row.views ?? 0, takes: row.takes ?? 0 })),
+      // A list no longer published reads «(withdrawn)».
+      lists: listRows.map((row) => ({ id: row.id, title: titles.get(String(row.id)) ?? "(withdrawn)", ...(titles.has(String(row.id)) ? {} : { withdrawn: true }), views: row.views ?? 0, takes: row.takes ?? 0 })),
       topics: topicRows.map((row) => ({ id: row.id, name: topicNames.get(String(row.id)) ?? null, opens: row.opens ?? 0, follows: row.follows ?? 0 })),
       sections: ranked(sections!.values(), "opens").map((row) => ({ id: row.id, opens: row.opens ?? 0 })),
       pictureSearch: ranked(pictureSearch!.values(), "n", SEARCH_SHOWN_FROM).map((row) => ({ q: row.q, section: row.section ?? "", n: row.n ?? 0, miss: row.miss ?? 0 })),
@@ -541,7 +543,8 @@ async function readCrashlytics(from: Day, to: Day): Promise<Record<string, unkno
 async function titlesOf(ids: string[], collection: string, field: string): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map();
   const db = getFirestore();
-  const docs = await db.getAll(...ids.map((id) => db.collection(collection).doc(id)));
+  const docs: FirebaseFirestore.DocumentSnapshot[] = [];
+  for (let from = 0; from < ids.length; from += 300) docs.push(...(await db.getAll(...ids.slice(from, from + 300).map((id) => db.collection(collection).doc(id)))));
   const out = new Map<string, string>();
   for (const doc of docs) {
     const value = doc.get(field);
