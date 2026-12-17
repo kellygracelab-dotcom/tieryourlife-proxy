@@ -87,6 +87,7 @@ import {
   decideTranslations,
   EDITORIAL_UID,
   editorialByline,
+  PERSONAL_TRANSLATION_LOCALES,
   pruneTranslations,
   searchAfterTranslations,
   titleNames,
@@ -309,7 +310,7 @@ import { addDays, countableSearch, dayOf, daysFrom } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
 import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
-import { contentRevisionOf, contentWritten, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
+import { contentRevisionOf, contentWritten, keptContentRevision, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
 import { sameByMeaning } from "./sameList";
 import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
@@ -331,7 +332,7 @@ import {
   wordingWithin,
   type PendingUpdate,
 } from "./updateReview";
-import { catalogueSourceOf, catalogueTitleCredit, manualOf, type CatalogueCredit, type CommonsDetails, type ManualAttribution } from "./pictureAttribution";
+import { catalogueSourceOf, catalogueTitleCredit, commonsFileOf, copySourceOf, manualOf, type CatalogueCredit, type CommonsDetails, type ManualAttribution } from "./pictureAttribution";
 import { FOCUS_RANGE, readFocus, type CoverFocus } from "./coverFocus";
 import { LIST_SOURCE_RULE, readListSource, type ListSource } from "./listSource";
 import { chargeVision, VisionLimit } from "./visionBudget";
@@ -421,6 +422,7 @@ const SEARCH_WAIT_PATH = "search";
 const ADMIN_SEARCH_WAITS_PATH = "search-waits";
 const EDITORIAL_PATH = "editorial";
 const TRANSLATIONS_PATH = "translations";
+const COVER_PATH = "cover";
 const SEARCH_MISSES_PATH = "search-misses";
 /** `POST /lists/stats` (a client's usage batch) and `GET /lists/admin/stats` (the owner's screen). */
 const STATS_PATH = "stats";
@@ -562,6 +564,11 @@ interface StoredList {
   coverAttribution?: ManualAttribution | CatalogueCredit;
   /** Which part of [coverImageUrl] shows (`coverFocus.ts`); absent or null for the centre. */
   coverFocus?: CoverFocus | null;
+  /**
+   * [coverImageUrl] is a cover staff gave a person's list (`PUT /lists/editorial/{id}/cover`, 17.12.2026), with
+   * its credit in [coverAttribution]. It stays through its author's Updates until they set a cover of their own.
+   */
+  coverByStaff?: boolean;
   /** Where a house list comes from (`listSource.ts`); a house list's only. */
   listSource?: ListSource;
   previewImages: string[];
@@ -3862,6 +3869,9 @@ async function publish(
     const adoption = { adoptionMs: Date.now() - adoptionStart, adoptedCopies: saved.length - beforeAdoption };
     const list = withCatalogueCopies(withCopies(adopted.list, outside.copies), catalogue.copies);
     if (decision.draft.coverImageUrls.length === 0) list.previewImages = automaticPreviews(list.items);
+    // A cover staff gave the list stays while its author sends none of their own; theirs comes first (17.12.2026).
+    const staffCover = previous?.coverByStaff === true && previous.coverImageUrl && list.coverImageUrl === null ? previous : null;
+    if (staffCover !== null) list.coverImageUrl = staffCover.coverImageUrl;
     // A copy of a copy holds the original's pictures too, and goes with them.
     const ownNames = publishedNamesIn(target, [
       ...list.items.map((item) => item.imageUrl),
@@ -3902,7 +3912,8 @@ async function publish(
       itemCount: list.items.length,
       coverImageUrl: list.coverImageUrl,
       ...coverCreditFields(coverManual, list.coverImageUrl, previous),
-      coverFocus: coverFocusAfter(list.coverFocus, list.coverImageUrl, previous),
+      coverFocus: staffCover !== null ? staffCover.coverFocus ?? null : coverFocusAfter(list.coverFocus, list.coverImageUrl, previous),
+      ...(staffCover !== null ? { coverByStaff: true } : previous?.coverByStaff === true ? { coverByStaff: FieldValue.delete() } : {}),
       ...listSourceFields(listSource, previous),
       previewImages: list.previewImages,
       // Whose published pictures this list holds copies of, so taking that list
@@ -4012,7 +4023,8 @@ async function publish(
         const data = original.data() as StoredList | undefined;
         if (!data || (data.updatedAt?.toMillis() ?? 0) !== resolved.version || JSON.stringify(sourceList(original.id, data)) !== resolved.sourceState || (data.underReview === true && data.authorUid !== identity.uid)) return SOURCE_CHANGED;
       }
-      const keptTranslations = existingId && byline.speaker !== null
+      // A person's list staff translated keeps them too, as far as it still shows what they translate (17.12.2026).
+      const keptTranslations = existingId && (byline.speaker !== null || current?.translations !== undefined)
         ? pruneTranslations(current?.translations, translatableStrings(list)).translations
         : null;
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
@@ -7325,12 +7337,17 @@ async function routeEditorial(
   if (extra === TRANSLATIONS_PATH && method === "PUT" && id !== "" && rest.length === 2) {
     return await putTranslations(response, identity, id, body, access.speaker);
   }
+  if (extra === COVER_PATH && method === "PUT" && id !== "" && rest.length === 2) {
+    return await putStaffCover(response, identity, id, body, access.speaker);
+  }
   response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
 }
 
 /**
- * Replaces a house list's translations whole, keeping only what the list
- * shows, and gives its title's names to search at once.
+ * Replaces a list's translations whole, keeping only what the list shows, and gives its title's names to
+ * search at once. A house list's are the house's writing. A person's list's (17.12.2026: Danylo through
+ * Marketing) are staff's beside it, in English too: they move the revision but neither the content revision
+ * nor `updatedAt`, so the author's next Update is not refused and the list does not rise in the feed.
  */
 async function putTranslations(response: Response, identity: Identity, id: string, body: unknown, speaker: StaffRole): Promise<void> {
   const db = getFirestore();
@@ -7338,19 +7355,20 @@ async function putTranslations(response: Response, identity: Identity, id: strin
   const raw = (body as { translations?: unknown } | null)?.translations;
   const outcome = await db.runTransaction(async (transaction) => {
     const doc = await transaction.get(ref);
-    if (!doc.exists || doc.get("authorUid") !== EDITORIAL_UID) return null;
+    if (!doc.exists) return null;
+    const house = doc.get("authorUid") === EDITORIAL_UID;
     const { translations: _old, ...list } = doc.data() as StoredList;
     const decision = decideTranslations({
       raw,
       strings: translatableStrings(list),
       listBytes: Buffer.byteLength(JSON.stringify(list)),
+      ...(house ? {} : { locales: PERSONAL_TRANSLATION_LOCALES }),
     });
     if (!decision.ok) return decision;
     transaction.update(ref, {
       translations: decision.translations,
-      updatedAt: FieldValue.serverTimestamp(),
       revision: revisionOf(doc.data()) + 1,
-      ...contentWritten(),
+      ...(house ? { updatedAt: FieldValue.serverTimestamp(), ...contentWritten() } : keptContentRevision(doc.data())),
       ...searchAfterTranslations(list.title, titleNames(list.title, decision.translations)),
     });
     const counts = Object.fromEntries(Object.entries(decision.translations).map(([locale, entries]) => [locale, Object.keys(entries).length]));
@@ -7358,7 +7376,7 @@ async function putTranslations(response: Response, identity: Identity, id: strin
     return decision;
   });
   if (outcome === null) {
-    response.status(404).json({ error: "No such house list", code: "NOT_FOUND" });
+    response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
     return;
   }
   if (!outcome.ok) {
@@ -7370,6 +7388,93 @@ async function putTranslations(response: Response, identity: Identity, id: strin
     return;
   }
   response.status(200).json({ id, translations: outcome.translations, dropped: outcome.dropped });
+}
+
+/**
+ * `PUT /lists/editorial/{id}/cover` (17.12.2026, Danylo through Marketing): staff give a person's list a cover,
+ * a Commons picture kept as our copy in the list's folder, with its focus and credit. `{imageUrl: null}` takes it
+ * off again. A cover the author chose comes first and is never replaced here; the author's later Update keeps
+ * staff's while it sends none, and drops it for one of their own. Like translations it moves the revision only.
+ */
+async function putStaffCover(response: Response, identity: Identity, id: string, body: unknown, speaker: StaffRole): Promise<void> {
+  const sent = (typeof body === "object" && body !== null && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+  const invalid = (detail: string) => void response.status(400).json({ error: "Cover not as expected", code: "INVALID", detail });
+  const db = getFirestore();
+  const ref = db.collection(PUBLISHED).doc(id);
+  const before = await ref.get();
+  if (!before.exists) return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  if (before.get("authorUid") === EDITORIAL_UID) {
+    return void response.status(409).json({ error: "A house list's cover is published with it", code: "HOUSE_LIST" });
+  }
+  const authorsCover = (data: StoredList | undefined) => typeof data?.coverImageUrl === "string" && data.coverImageUrl !== "" && data.coverByStaff !== true;
+  const theirs = () => void response.status(409).json({ error: "The author chose a cover of their own", code: "AUTHORS_COVER" });
+
+  if (sent.imageUrl === null) {
+    const outcome = await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(ref);
+      const data = doc.data() as StoredList | undefined;
+      if (!doc.exists) return "gone";
+      if (data?.coverByStaff !== true) return "none";
+      transaction.update(ref, {
+        coverImageUrl: null,
+        coverFocus: null,
+        coverAttribution: FieldValue.delete(),
+        coverByStaff: FieldValue.delete(),
+        revision: revisionOf(data) + 1,
+        ...keptContentRevision(data),
+      });
+      auditInTransaction(transaction, auditEntry(identity.uid, speaker, "list.staff_cover", `${PUBLISHED}/${id}`, { imageUrl: data.coverImageUrl }, { imageUrl: null }));
+      return "removed";
+    });
+    if (outcome === "gone") return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+    return void response.status(200).json({ id, coverImageUrl: null, removed: outcome === "removed" });
+  }
+
+  if (typeof sent.imageUrl !== "string") return invalid("imageUrl");
+  const file = commonsFileOf(sent.imageUrl);
+  const source = file === null ? null : copySourceOf(sent.imageUrl);
+  if (file === null || source === null) return invalid("imageUrl: a Commons file");
+  const focus = sent.coverFocus === undefined ? null : readFocus(sent.coverFocus);
+  if (focus === "invalid") return invalid(`coverFocus: ${FOCUS_RANGE}`);
+  if (authorsCover(before.data() as StoredList)) return theirs();
+  // Its credit as an editor gives one; the file's page by default, whose author and licence Commons gives.
+  const credit = await topicCredit(sent.coverAttribution ?? { link: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file.replace(/ /g, "_"))}` }, null);
+  if (credit === undefined || credit === "cleared" || (typeof credit === "object" && "error" in credit)) {
+    const reason = typeof credit === "object" && credit !== null && "error" in credit ? credit.error : "NO_LINK";
+    return void response.status(400).json({ error: "That credit cannot be kept: it needs a known licence and the page it stands on", code: "BAD_ATTRIBUTION", reason });
+  }
+
+  const tools = realOutsideTools(identity.uid);
+  const copied = await copyCataloguePictures(`published/${id}/`, [source], catalogueCopyTools(tools), { nameSuffix: `_p_${randomUUID()}` });
+  const copy = copied.copies.get(source);
+  if (copy === undefined) {
+    await Promise.all(copied.saved.map((path) => tools.remove(path).catch(() => undefined)));
+    return wikimediaNotReady(response, "PICTURES_NOT_COPIED", null, { imageUrls: [sent.imageUrl] });
+  }
+  const outcome = await removeUnlessWritten(copied.saved, (path) => tools.remove(path), async () =>
+    db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(ref);
+      const data = doc.data() as StoredList | undefined;
+      if (!doc.exists || data === undefined) return null;
+      if (authorsCover(data)) return "theirs" as const;
+      transaction.update(ref, {
+        coverImageUrl: copy,
+        coverFocus: focus,
+        coverAttribution: credit,
+        coverByStaff: true,
+        revision: revisionOf(data) + 1,
+        ...keptContentRevision(data),
+      });
+      auditInTransaction(transaction, auditEntry(identity.uid, speaker, "list.staff_cover", `${PUBLISHED}/${id}`, { imageUrl: data.coverImageUrl ?? null }, { imageUrl: copy, from: sent.imageUrl }));
+      return "written" as const;
+    }).then((result) => (result === "written" ? result : null)),
+  );
+  if (outcome === null) {
+    const now = (await ref.get()).data() as StoredList | undefined;
+    if (now !== undefined && authorsCover(now)) return theirs();
+    return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  }
+  response.status(200).json({ id, coverImageUrl: copy, coverFocus: focus, coverAttribution: credit });
 }
 
 /** The house's lists, the latest change first, a page at a time. */

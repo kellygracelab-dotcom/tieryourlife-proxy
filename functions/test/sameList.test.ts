@@ -84,6 +84,14 @@ describe("sameByMeaning", () => {
     differs(sentOf(draftOf(items), { houseExtras: true }));
   });
 
+  it("takes a cover staff gave as no change while the author sends none, and theirs as one (17.12.2026)", () => {
+    const seen = seenOf(stored, { coverImageUrl: copyOf("https://commons.wikimedia.org/wiki/Special:FilePath/Tiger.jpg?width=1200"), coverFocus: { x: 0.5, y: 0.58, zoom: 1 }, coverByStaff: true });
+    const items = [card("Alien", TMDB), card("Heat", null, null)];
+    assert.equal(sameByMeaning(sentOf(draftOf(items)), seen, NO_MOVES), true);
+    assert.equal(sameByMeaning(sentOf(draftOf(items, { coverImageUrl: TMDB })), seen, NO_MOVES), false);
+    assert.equal(sameByMeaning(sentOf(draftOf(items)), { ...seen, coverByStaff: undefined }, NO_MOVES), false);
+  });
+
   it("follows a picture the refresh moved, and keeps a focus not sent", () => {
     const moved = "https://image.tmdb.org/t/p/w500/new.jpg";
     const seen = seenOf([{ title: "Alien", imageUrl: copyOf(moved), tierIndex: 0, pictureFocus: { x: 0.2, y: 0.3 } as never, attribution: { source: "tmdb", originalUrl: moved, formerUrls: [TMDB] } }]);

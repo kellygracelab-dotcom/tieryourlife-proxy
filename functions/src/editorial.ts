@@ -46,6 +46,11 @@ export function decideEditorialAccess(role: StaffRole | null): { ok: true; speak
 export type Translations = Record<string, Record<string, string>>;
 
 export const TRANSLATION_LOCALES: readonly string[] = SEARCH_LANGUAGES.filter((locale) => locale !== "en");
+/**
+ * A person's list is written in their language, often Russian or Ukrainian: staff translate it into English
+ * as well (Danylo through Marketing, 17.12.2026).
+ */
+export const PERSONAL_TRANSLATION_LOCALES: readonly string[] = SEARCH_LANGUAGES;
 export const MAX_TRANSLATIONS_PER_LOCALE = 2000;
 export const MAX_TRANSLATION_LENGTH = 200;
 /** Firestore holds a mebibyte a document; the list itself takes the rest. */
@@ -74,7 +79,7 @@ export function pruneTranslations(stored: unknown, strings: ReadonlySet<string>)
   const translations: Translations = {};
   let dropped = 0;
   for (const [locale, entries] of Object.entries(isPlainObject(stored) ? stored : {})) {
-    if (!TRANSLATION_LOCALES.includes(locale) || !isPlainObject(entries)) continue;
+    if (!PERSONAL_TRANSLATION_LOCALES.includes(locale) || !isPlainObject(entries)) continue;
     const kept = Object.entries(entries).filter(([source, text]) => {
       const keep = strings.has(source) && typeof text === "string" && text.trim().length > 0;
       if (!keep) dropped++;
@@ -89,12 +94,12 @@ export type TranslationsDecision =
   | { ok: true; translations: Translations; dropped: number }
   | { ok: false; status: 400 | 413; detail: string };
 
-/** What a PUT of a house list's translations stores, or why it stores nothing. */
-export function decideTranslations(input: { raw: unknown; strings: ReadonlySet<string>; listBytes: number }): TranslationsDecision {
-  const { raw, strings, listBytes } = input;
+/** What a PUT of a list's translations stores, or why it stores nothing; [locales] are a house list's unless given. */
+export function decideTranslations(input: { raw: unknown; strings: ReadonlySet<string>; listBytes: number; locales?: readonly string[] }): TranslationsDecision {
+  const { raw, strings, listBytes, locales = TRANSLATION_LOCALES } = input;
   if (!isPlainObject(raw)) return { ok: false, status: 400, detail: "translations" };
   for (const [locale, entries] of Object.entries(raw)) {
-    if (!TRANSLATION_LOCALES.includes(locale)) return { ok: false, status: 400, detail: `locale:${locale}` };
+    if (!locales.includes(locale)) return { ok: false, status: 400, detail: `locale:${locale}` };
     if (!isPlainObject(entries)) return { ok: false, status: 400, detail: `translations.${locale}` };
     const pairs = Object.entries(entries);
     if (pairs.length > MAX_TRANSLATIONS_PER_LOCALE) return { ok: false, status: 400, detail: `too_many:${locale}` };
@@ -116,7 +121,8 @@ export function decideTranslations(input: { raw: unknown; strings: ReadonlySet<s
 export function titleNames(title: string, translations: unknown): Record<string, string> {
   const names: Record<string, string> = {};
   if (!isPlainObject(translations)) return names;
-  for (const locale of TRANSLATION_LOCALES) {
+  // A house list has no English one: it is written in English.
+  for (const locale of PERSONAL_TRANSLATION_LOCALES) {
     const entries = translations[locale];
     const name = isPlainObject(entries) && Object.hasOwn(entries, title) ? entries[title] : undefined;
     if (typeof name === "string" && name.length > 0) names[locale] = name;
