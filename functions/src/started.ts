@@ -110,6 +110,8 @@ function listPlay(value: unknown, itemCount: number, tierCount: number): Play | 
   const place = (id: string, below: number) => /^(0|[1-9]\d*)$/.test(id) && Number(id) < below;
   if (!play.ids.every((id) => place(id, itemCount))) return "invalid";
   if (play.scope !== undefined && !play.scope.every((tier) => tier === "pool" || place(tier, tierCount))) return "invalid";
+  // "Place into" names tiers alone: what goes to the pool is `leaveRest`'s to say.
+  if (play.into !== undefined && !play.into.every((tier) => place(tier, tierCount))) return "invalid";
   return play;
 }
 

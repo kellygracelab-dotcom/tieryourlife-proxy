@@ -115,6 +115,11 @@ describe("usage statistics: a client's batch (stage 2)", () => {
     assert.equal(readBatch([]), null);
   });
 
+  it("takes the games of 23.12.2026 beside the older ones, started and done, and nothing else", () => {
+    const features = Object.fromEntries(["smart", "king", "bracket", "losers", "quick", "place", "edges"].flatMap((game) => [[`game.${game}.start`, 2], [`game.${game}.done`, 1]]));
+    assert.deepEqual(readBatch({ features: { ...features, "game.quick.stop": 1, "game.swiss.start": 1 } })!.features, features);
+  });
+
   it("takes the push asks by moment and action, and nothing else (12.12.2026)", () => {
     const batch = readBatch({ features: { "push.ask.published.shown": 3, "push.ask.result.turn_on": 1, "push.ask.search.granted": 2, "push.ask.search.not_now": 1, "push.ask.home.shown": 4, "push.ask.result.maybe": 1 } })!;
     assert.deepEqual(batch.features, { "push.ask.published.shown": 3, "push.ask.result.turn_on": 1, "push.ask.search.granted": 2, "push.ask.search.not_now": 1 });

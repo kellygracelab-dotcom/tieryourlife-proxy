@@ -552,6 +552,25 @@ describe("the proxy under the demo emulators", () => {
     assert.equal(unknown.status, 400, JSON.stringify(unknown.body));
   });
 
+  it("keeps Place into and Quick sort with the board, through an older client that leaves the game out (23.12.2026)", async () => {
+    const author = await newAuthor("play-into");
+    const path = `/boards/into-${Date.now().toString(36)}`;
+    const cards = ["c1", "c2", "c3", "c4"].map((uid, position) => ({ uid, tierUid: "t1", position, title: `Card ${uid}` }));
+    const base = { title: "Placed board", tiers: ["t1", "t2"].map((uid, position) => ({ ...TIER, uid, position })), items: cards };
+    const game = { count: 4, seed: 7, refine: false, ids: ["c1", "c2", "c3", "c4"], round: 0, startedAt: Date.now() - 1000 };
+    const smart = { ...game, kind: "smart", history: [[0, 1, 0]], tiers: 3, into: ["t1", "t2"], leaveRest: true };
+    const quick = { ...game, kind: "quick", history: [], sorted: [0, -1, 1], tiers: 2, into: ["t1", "t2"] };
+    assert.equal((await call(author, "PUT", path, { ...base, fingerprint: "into-1", play: smart })).status, 200);
+    assert.deepEqual((await call(author, "GET", path)).body.play, smart);
+    assert.equal((await call(author, "PUT", path, { ...base, fingerprint: "into-2", basedOn: 1, play: quick })).status, 200);
+    assert.equal((await call(author, "PUT", path, { ...base, title: "Renamed on an old phone", fingerprint: "into-3", basedOn: 2 })).status, 200);
+    const kept = await call(author, "GET", path);
+    assert.deepEqual([kept.body.title, kept.body.play], ["Renamed on an old phone", quick]);
+    assert.equal((await call(author, "PUT", path, { ...base, fingerprint: "into-4", basedOn: 3, play: { ...quick, into: undefined } })).status, 400);
+    assert.equal((await call(author, "PUT", path, { ...base, fingerprint: "into-5", basedOn: 3, play: null })).status, 200);
+    assert.equal((await call(author, "GET", path)).body.play, undefined);
+  });
+
   it("takes a picture by its link with the page it was found on, for an account and never a guest, and the house must name the page", async () => {
     const url = `https://example.invalid/linked-${Date.now().toString(36)}.png`;
     const page = "https://example.com/found-here";

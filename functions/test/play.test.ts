@@ -202,6 +202,82 @@ describe("the smart game's tiers", () => {
   });
 });
 
+describe("Place into (23.12.2026)", () => {
+  const into = ["S", "A", "B"];
+  const smart = (some: Record<string, unknown> = {}) => play({ kind: "smart", refine: false, tiers: 3, into, ...some });
+
+  it("is kept for each of the four games, last in the game, and through storage", () => {
+    for (const kind of ["swiss", "hill", "bracket"]) assert.deepEqual(readPlay(play({ kind, into, leaveRest: true })), play({ kind, into, leaveRest: true }));
+    const game = readPlay(smart({ tiers: 4, scope: ["pool"], leaveRest: true }))!;
+    assert.deepEqual(Object.keys(game), ["kind", "count", "seed", "refine", "ids", "history", "round", "startedAt", "tiers", "scope", "into", "leaveRest"]);
+    assert.deepEqual(playFromDocument(playToDocument(game, NOW))?.play, game);
+  });
+
+  it("leaves a game without it exactly as before", () => {
+    for (const none of [{}, { into: null }, { into: undefined, leaveRest: false }, { leaveRest: null }]) assert.deepEqual(readPlay(play(none)), play());
+    const kept = play({ scope: ["tier-1"], keepTier: true });
+    assert.deepEqual(readPlay(kept), kept);
+  });
+
+  it("takes a small game over more tiers than it has cards, and one tier put in order inside", () => {
+    assert.equal(readPlay(smart({ into: ["S", "A", "B", "C", "D"], tiers: 4 }))?.tiers, 4);
+    assert.equal(readPlay(smart({ into: ["S"], tiers: 4 }))?.tiers, 4);
+    assert.equal(readPlay(smart({ into: ["S"], tiers: 2, leaveRest: true }))?.leaveRest, true);
+  });
+
+  it("is no game when the tiers are not one to sixty-four distinct ones, or contradict the rest", () => {
+    for (const wrong of [[], ["S", "S"], ["S", ""], ["S", 1], "S", Array.from({ length: 65 }, (_, at) => `t${at}`)]) assert.equal(readPlay(smart({ into: wrong })), null, JSON.stringify(wrong));
+    assert.equal(readPlay(smart({ scope: ["S"], keepTier: true })), null, "kept in its tier and sent into others");
+    assert.equal(readPlay(play({ leaveRest: true })), null, "a rest with nowhere above it");
+    assert.equal(readPlay(smart({ leaveRest: "yes" })), null);
+  });
+});
+
+describe("the games of 23.12.2026", () => {
+  const ids = ["c1", "c2", "c3", "c4", "c5"];
+  const fresh = (some: Record<string, unknown>) => play({ count: 5, ids, refine: false, history: [], round: 0, ...some });
+  const quick = (some: Record<string, unknown> = {}) => fresh({ kind: "quick", tiers: 3, into: ["S", "A", "B"], sorted: [0, 2, -1], ...some });
+  const place = (some: Record<string, unknown> = {}) => fresh({ kind: "place", tiers: 3, into: ["S", "A", "B"], history: [[0, 3, 0]], ...some });
+  const edges = (some: Record<string, unknown> = {}) => fresh({ kind: "edges", tiers: 2, groups: [2, 3], into: ["S", "A"], ...some });
+
+  it("are read whole, their own keys in their places, and come back from storage", () => {
+    const duels = quick({ sorted: [0, 0, 1, -1, 2], history: [[0, 1, null]] });
+    for (const game of [quick(), quick({ sorted: [] }), duels, place(), edges()]) {
+      assert.deepEqual(readPlay(game), game);
+      assert.deepEqual(playFromDocument(JSON.parse(JSON.stringify(playToDocument(readPlay(game)!, NOW))))?.play, game);
+    }
+    assert.deepEqual(Object.keys(readPlay(quick())!), ["kind", "count", "seed", "refine", "ids", "history", "sorted", "round", "startedAt", "tiers", "into"]);
+    assert.deepEqual(Object.keys(readPlay(edges())!), ["kind", "count", "seed", "refine", "ids", "history", "round", "startedAt", "tiers", "groups", "into"]);
+  });
+
+  it("Quick sort has two to six tiers, an answer a card at most, and duels only after the last", () => {
+    const tiers = (count: number) => ({ tiers: count, into: Array.from({ length: count }, (_, at) => `t${at}`), sorted: [] });
+    assert.ok(readPlay(quick(tiers(2))) && readPlay(quick(tiers(6))), "more tiers than cards is fine");
+    for (const wrong of [tiers(1), tiers(7), { tiers: 2 }, { sorted: undefined }, { sorted: [3] }, { sorted: [-2] }, { sorted: [0.5] }, { sorted: [0, 0, 0, 0, 0, 0] }, { history: [[0, 1, 0]] }]) {
+      assert.equal(readPlay(quick(wrong)), null, JSON.stringify(wrong));
+    }
+  });
+
+  it("placing needs a new card besides each tier's typical one, and edges a card of each of two tiers or more", () => {
+    assert.equal(readPlay(place({ tiers: 5, into: ids })), null, "no new card");
+    assert.equal(readPlay(place({ tiers: 1, into: ["S"] })), null, "one tier");
+    for (const wrong of [{ groups: undefined }, { groups: [2, 2] }, { groups: [5, 0] }, { groups: [5] }, { tiers: 3 }, { tiers: 1, into: ["S"], groups: [5] }]) {
+      assert.equal(readPlay(edges(wrong)), null, JSON.stringify(wrong));
+    }
+  });
+
+  it("name their tiers, never leave a rest, and start with no round and no refine", () => {
+    for (const game of [quick, place, edges]) {
+      for (const wrong of [{ into: undefined }, { leaveRest: true }, { round: 1 }, { refine: true }, { scope: ["S"], keepTier: true }]) assert.equal(readPlay(game(wrong)), null, JSON.stringify(wrong));
+    }
+  });
+
+  it("keep their own keys out of the older games", () => {
+    assert.deepEqual(readPlay(play({ sorted: [0], groups: [4] })), play());
+    assert.equal("groups" in readPlay(quick({ groups: [5] }))!, false);
+  });
+});
+
 describe("decideStore with a game", () => {
   it("keeps a valid game with the board", () => {
     const decision = store(board({ play: play() }));
