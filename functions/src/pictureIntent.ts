@@ -80,8 +80,11 @@ const THING_WORDS: Record<ThingType, RegExp> = {
 /** Wikidata items that are a page about a name, not a thing: last wherever a section is known. */
 const NOT_A_THING = /\b(disambiguation|given name|family name|surname|male given name|female given name|wikimedia (list|category|template)|name of)\b/i;
 
-/** A hit's own description in English, kept beside it while it is ranked and never sent. */
-export type Described = PictureHit & { about?: string };
+/**
+ * A hit's own description in English, and whether Wikidata's classes say it is no animal in an animals
+ * search ([stray]): kept beside it while it is ranked and never sent.
+ */
+export type Described = PictureHit & { about?: string; stray?: true };
 
 /** Whether a hit is the kind of thing a list of [type] holds. */
 export function fitsType(hit: Described, type: ThingType): boolean {
@@ -226,7 +229,7 @@ export function judgeHits(hits: readonly Described[], typed: string, scope: Pict
   const ownFirst = named.findIndex((one) => one.fits === true && one.hit.source !== "wikidata" && one.hit.source !== "web");
   return named.map((one, at) => {
     const { hit } = one;
-    const { alias: _alias, about: _about, ...sent } = hit;
+    const { alias: _alias, about: _about, stray: _stray, ...sent } = hit;
     const matchedName = one.alias ? hit.alias : undefined;
     const base: JudgedHit = { ...sent, ...(matchedName ? { matchedName } : {}) };
     if (!firstPage) return base;

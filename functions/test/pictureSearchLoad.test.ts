@@ -957,6 +957,49 @@ describe("a quick search's deadline (26.11.2026)", () => {
     assert.equal(asked.filter((url) => url.host === "api.themoviedb.org").length, tmdbAsked, "from the cache");
   });
 
+  /** Holds back every request to [host] until the function given back is called. */
+  const holding = (host: string): (() => void) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const plain = globalThis.fetch;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.host === host) await held;
+      return plain(input);
+    });
+    return release;
+  };
+
+  it("shows nothing yet in animals while iNaturalist is late, so its animals come first, asked and counted once (23.12.2026)", async () => {
+    const release = holding("api.inaturalist.org");
+    const quick = await get({ q: "Lion", scope: "animals", section: "animals", part: "quick" });
+    assert.equal(quick.status, 200);
+    assert.deepEqual(quick.body, { items: [], hasMore: false, notices: [], rest: true });
+    const wikidataAsked = asked.filter((url) => url.host === "www.wikidata.org").length;
+    release();
+    const full = await get({ q: "Lion", scope: "animals", section: "animals" });
+    assert.equal(items(full)[0]?.source, "inaturalist");
+    assert.ok(items(full).some((hit) => hit.source === "wikidata"), "Wikidata's are below");
+    assert.equal(asked.filter((url) => url.host === "www.wikidata.org").length, wikidataAsked, "what Wikidata said was kept");
+    assert.equal(asked.filter((url) => url.pathname === "/v1/taxa/autocomplete").length, 1, "asked once");
+    assert.equal(counted(), 1, "one search");
+  });
+
+  it("shows iNaturalist's animals at once in animals when only Wikidata is late, and leaves All as it was", async () => {
+    const release = holding("www.wikidata.org");
+    const quick = await get({ q: "Lion", scope: "animals", part: "quick" });
+    assert.ok(items(quick).length > 0);
+    assert.ok(items(quick).every((hit) => hit.source === "inaturalist"));
+    assert.equal(quick.body.rest, true);
+    release();
+    const releaseAnimals = holding("api.inaturalist.org");
+    const all = await get({ q: "Lion", scope: "all", section: "animals", part: "quick" });
+    assert.ok(items(all).length > 0, "All shows the others while iNaturalist is late");
+    releaseAnimals();
+  });
+
   it("asks a catalogue once more in the whole search when the quick search's request to it failed after the quick answer", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {

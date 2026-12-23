@@ -10,8 +10,8 @@
  */
 
 import { entityKey, type Chosen } from "./pictureEntity";
-import { wantRank, wantScore, type Want } from "./pictureIntent";
-import { hitScore, OWN_KINDS, type PictureHit, type PictureScope } from "./pictureSources";
+import { wantRank, wantScore, type Described, type Want } from "./pictureIntent";
+import { hitScore, matchScore, OWN_KINDS, type PictureHit, type PictureScope } from "./pictureSources";
 
 export interface OrderInput {
   typed: string;
@@ -45,7 +45,7 @@ export function rankFor(input: OrderInput, chosen: Chosen | null = null): (hit: 
   // The item's own Wikidata picture comes first where it shows a kind, or where nothing else does ("all"):
   // an animals list keeps iNaturalist's "Octopus" above Wikidata's "Octopoda".
   const lifted = (hit: PictureHit) => hit.source !== "wikidata" || hit.kind !== "thing" || input.scope === "all";
-  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : wantRank(hit, input.scope, want));
+  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : wantRank(hit, input.scope, want) + ((hit as Described).stray ? 1 : 0));
 }
 
 /** Whether a person ranks after a thing that matches as well: everywhere but on a board of people, music or sport. */
@@ -55,8 +55,20 @@ function personLater(hit: PictureHit, want: Want | null): boolean {
   return !(want?.kind === "type" && want.type === "sport");
 }
 
+/**
+ * How an animals search's hit matches what was typed. A part of its other name counts after any match by
+ * the title shown: iNaturalist finds fruit flies by "Penguin Fruitflies" and, for "Лиса", a goose by its
+ * Ukrainian name, and both stood first (23.12.2026). The whole other name counts as before: "Cat" is the
+ * Domestic Cat.
+ */
+function animalScore(hit: PictureHit, typed: string): number {
+  const both = hitScore(hit, typed);
+  return both === 0 || both === 3 ? both : Math.min(matchScore(hit.title, typed), 2.5);
+}
+
 /** How a hit stands among those of its rank, lower first: its match, then a person after a thing. */
 export function scoreFor(input: OrderInput, chosen: Chosen | null = null): (hit: PictureHit) => number {
   const want = rankingWant(input.want ?? null, chosen);
-  return (hit) => wantScore(hit, want, hitScore(hit, input.typed)) * 2 + (personLater(hit, want) ? 1 : 0);
+  const match = input.scope === "animals" ? animalScore : hitScore;
+  return (hit) => wantScore(hit, want, match(hit, input.typed)) * 2 + (personLater(hit, want) ? 1 : 0);
 }

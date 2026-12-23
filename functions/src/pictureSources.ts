@@ -105,6 +105,19 @@ export function quickSourcesFor(scope: PictureScope): PictureSource[] {
   return sourcesFor(scope).filter((source) => scope === "books" || !SLOW_SOURCES.includes(source));
 }
 
+/**
+ * The catalogue a scope's quick answer is not shown without. Wikidata alone answers "Brown bear" with a
+ * sculpture, pubs and a basketball team, and what a person sees first stays on top: iNaturalist's bears
+ * then came fourteenth (Designer, 23.12.2026). So a quick search it is late for shows nothing yet, and
+ * the whole one brings the animals first.
+ */
+const NEEDED_SOURCES: Partial<Record<PictureScope, PictureSource>> = { animals: "inaturalist" };
+
+export function lateWithoutItsOwn(scope: PictureScope, late: readonly PictureSource[]): boolean {
+  const needed = NEEDED_SOURCES[scope];
+  return needed !== undefined && late.includes(needed);
+}
+
 export function hasSlowSources(scope: PictureScope): boolean {
   return quickSourcesFor(scope).length < sourcesFor(scope).length;
 }
