@@ -137,8 +137,14 @@ export interface Favourite {
  * about cards that could still change tier and stays within Losers stay's duels. A client that does not know a kind
  * reads the board's game as none and sends it back as it came (Android 521 and 530 keep it as raw JSON).
  */
-export const PLAY_KINDS = ["swiss", "hill", "bracket", "smart"] as const;
+export const PLAY_KINDS = ["swiss", "hill", "bracket", "smart", "quick", "place", "edges"] as const;
 export type PlayKind = (typeof PLAY_KINDS)[number];
+
+/**
+ * The kinds of 23.12.2026: Quick sort ("quick": a tier for each card, then duels inside the first), "place" (the new
+ * cards into a ranked board) and "edges" (the cards at the tiers' edges). Each names its tiers in `into`.
+ */
+const INTO_KINDS: readonly PlayKind[] = ["quick", "place", "edges"];
 
 /** A cloud game can contain every live card of a supported board. */
 export const MIN_PLAY_CARDS = 2;
@@ -146,6 +152,11 @@ export const MAX_PLAY_CARDS = MAX_ITEMS_PER_BOARD;
 /** Swiss rounds plus one refine round, each asking at most floor(n / 2) duels. */
 export const MAX_PLAY_HISTORY = (32 - Math.clz32(MAX_PLAY_CARDS - 1) + 3) * Math.floor(MAX_PLAY_CARDS / 2);
 const MAX_PLAY_SCOPE = 64;
+/** Quick sort's tiers are its buttons: two to six. */
+const MIN_QUICK_TIERS = 2;
+const MAX_QUICK_TIERS = 6;
+/** A card Quick sort was told to skip: it stays in Cards left. */
+const QUICK_SKIP = -1;
 
 /** A game nobody has touched for a month is not coming back; it stops travelling. */
 export const PLAY_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -165,18 +176,30 @@ export interface Play {
   refine: boolean;
   ids: string[];
   history: PlayOutcome[];
+  /**
+   * Quick sort only, and always there: the answers so far, one a card in the order the seed shuffles them: a place in
+   * `into`, or -1 for a skip. Its duels start once every card has one.
+   */
+  sorted?: number[];
   round: number;
   startedAt: number;
   /**
-   * The smart game only, and always there: how many tiers it sorts the cards into, 1 to `count`, fixed when it
+   * The smart game, and always there: how many tiers it sorts the cards into, 1 to `count`, fixed when it
    * starts (the board's tiers then; `count` for a game kept in one tier), as the seed is, so a tier edited
-   * mid-game or a board not yet synced cannot give two devices different next pairs. Absent for the other kinds.
+   * mid-game or a board not yet synced cannot give two devices different next pairs. The kinds of 23.12.2026 have it
+   * too, as many as `into` names. Absent for the other kinds.
    */
   tiers?: number;
+  /** "edges" only, and always there: how many of `ids` are each `into` tier's, from the top. */
+  groups?: number[];
   /** The tiers the cards were drawn from, by uid; absent when the game is over the whole board. */
   scope?: string[];
   /** The result goes back into the one tier it came from rather than across the board; only ever true. */
   keepTier?: true;
+  /** "Place into" (23.12.2026): the tiers the result goes into, by uid from the top; absent for all of them. Never with `keepTier`. */
+  into?: string[];
+  /** The cards that do not reach the last `into` tier stay in Cards left; only ever true, and only with `into`. */
+  leaveRest?: true;
 }
 
 const INT32_MIN = -(2 ** 31);
@@ -217,8 +240,12 @@ export function readPlay(value: unknown): Play | null {
   if (history.some((one) => one === null)) return null;
   const scope = playScope(source);
   if (scope === null) return null;
+  const target = playTarget(source, kind);
+  if (target === null) return null;
   // Required for the smart game; another kind's is not part of it and is left out, as any unknown key is.
   if (kind === "smart" && !isInteger(source.tiers, 1, count)) return null;
+  const answers = kindAnswers(source, kind, count, history.length, target.into?.length ?? 0);
+  if (answers === null) return null;
   return {
     kind,
     count,
@@ -226,11 +253,53 @@ export function readPlay(value: unknown): Play | null {
     refine: source.refine,
     ids: ids as string[],
     history: history as PlayOutcome[],
+    ...(answers.sorted === undefined ? {} : { sorted: answers.sorted }),
     round: source.round,
     startedAt: source.startedAt,
-    ...(kind === "smart" ? { tiers: source.tiers as number } : {}),
+    ...(kind === "smart" || INTO_KINDS.includes(kind) ? { tiers: source.tiers as number } : {}),
+    ...(answers.groups === undefined ? {} : { groups: answers.groups }),
     ...scope,
+    ...target,
   };
+}
+
+/**
+ * Where the result goes (23.12.2026): one to sixty-four distinct tier uids, or none for the whole board, which the
+ * kinds of that day must name. `leaveRest` is an extra group cut below them, so only the older kinds, which cut the
+ * cards into groups, have it, and only with `into`; a result kept in the tier it came from names no other. Null when
+ * these are there and contradict each other: dropping one would put the cards elsewhere than the person chose.
+ */
+function playTarget(source: Record<string, unknown>, kind: PlayKind): Pick<Play, "into" | "leaveRest"> | null {
+  const leaveRest = source.leaveRest === undefined || source.leaveRest === null || source.leaveRest === false ? false : source.leaveRest;
+  if (typeof leaveRest !== "boolean") return null;
+  if (source.into === undefined || source.into === null) return leaveRest || INTO_KINDS.includes(kind) ? null : {};
+  if (!Array.isArray(source.into) || source.into.length < 1 || source.into.length > MAX_PLAY_SCOPE) return null;
+  const tiers = source.into.map(uid);
+  if (tiers.some((tier) => tier === null) || new Set(tiers).size !== tiers.length) return null;
+  if (source.keepTier === true || (leaveRest && INTO_KINDS.includes(kind))) return null;
+  return leaveRest ? { into: tiers as string[], leaveRest: true } : { into: tiers as string[] };
+}
+
+/**
+ * What only the kinds of 23.12.2026 have, null when it is wrong; nothing for the older kinds. How many duels each
+ * may ask, and that Quick sort's are inside the first tier, is the clients' engine (the shuffle is theirs): a game
+ * refused here keeps the whole board from syncing.
+ */
+function kindAnswers(source: Record<string, unknown>, kind: PlayKind, count: number, duels: number, into: number): Pick<Play, "sorted" | "groups"> | null {
+  if (!INTO_KINDS.includes(kind)) return {};
+  if (source.tiers !== into || source.refine !== false || source.round !== 0) return null;
+  if (kind === "quick") {
+    const { sorted } = source;
+    if (into < MIN_QUICK_TIERS || into > MAX_QUICK_TIERS) return null;
+    if (!Array.isArray(sorted) || sorted.length > count || !sorted.every((one) => isInteger(one, QUICK_SKIP, into - 1))) return null;
+    return duels > 0 && sorted.length < count ? null : { sorted: [...(sorted as number[])] };
+  }
+  // The new cards, one at least, then a typical card of each tier.
+  if (kind === "place") return count > into ? {} : null;
+  const { groups } = source;
+  // An edge lies between two tiers.
+  if (into < 2 || !Array.isArray(groups) || groups.length !== into || !groups.every((one) => isInteger(one, 1, count))) return null;
+  return (groups as number[]).reduce((sum, one) => sum + one, 0) === count ? { groups: [...(groups as number[])] } : null;
 }
 
 /**
@@ -321,15 +390,20 @@ export function livePlay(kept: KeptPlay | null, nowMs: number): Play | null {
   return nowMs - kept.touchedAt <= PLAY_LIFETIME_MS ? kept.play : null;
 }
 
+/** A game a client that leaves `play` out cannot have read: too large for it, or of a kind newer than it. */
+function outlivesOmission(play: Play): boolean {
+  return play.count > 64 || play.history.length > 2000 || INTO_KINDS.includes(play.kind);
+}
+
 /** Legacy clients can omit games they cannot decode; updated clients explicitly send null to finish one. */
 export function playAfterWrite(source: Record<string, unknown>, previous: Play | null): Play | null {
-  if (!Object.hasOwn(source, "play") && previous !== null && (previous.count > 64 || previous.history.length > 2000)) return previous;
+  if (!Object.hasOwn(source, "play") && previous !== null && outlivesOmission(previous)) return previous;
   return readPlay(source.play);
 }
 
 /** A legacy writer's hash omits retained state. Make the full content visible to upgraded clients. */
 export function preservedPlayFingerprint(source: Record<string, unknown>, board: StoredBoard, play: Play | null): string | null {
-  const preservedGame = !Object.hasOwn(source, "play") && play !== null && (play.count > 64 || play.history.length > 2000);
+  const preservedGame = !Object.hasOwn(source, "play") && play !== null && outlivesOmission(play);
   const metadata = ["origin", "takenFrom", "rankingChoice", "coverFocus"] as const;
   const sent = (source.items as Record<string, unknown>[] | undefined) ?? [];
   const sentItems = new Map(sent.map((item) => [item.uid, item.sourceIndex]));

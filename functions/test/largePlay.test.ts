@@ -61,6 +61,16 @@ describe("large game wire and storage", () => {
     assert.equal(playAfterWrite({}, large(4, 2)), null);
   });
 
+  it("preserves a small game of a newer kind omitted by an old editor, and a long Quick sort in storage (23.12.2026)", () => {
+    const quick = (count: number): Play => ({ ...large(count), kind: "quick", refine: false, sorted: Array.from({ length: count }, (_, i) => (i % 4) - 1), round: 0, tiers: 3, into: ["S", "A", "B"] });
+    assert.equal(playAfterWrite({ title: "Renamed" }, quick(4))?.kind, "quick");
+    assert.equal(playAfterWrite({ play: null }, quick(4)), null);
+    // As before for the kinds an old editor knows, "Place into" or not.
+    assert.equal(playAfterWrite({}, { ...large(4, 2), into: ["S"] }), null);
+    const game = { ...quick(2000), history: large(2000, 2001).history };
+    assert.deepEqual(playFromDocument(JSON.parse(JSON.stringify(playToDocument(game, game.startedAt))))?.play, game);
+  });
+
   it("fingerprints the retained combined state rather than the legacy writer's incomplete contents", () => {
     const decision = decideStore({ body: { title: "Renamed", fingerprint: "legacy-no-game",
       tiers: [{ uid: "tier-1", position: 0, label: "S", colorLight: "#112233", colorDark: "#445566" }], items: [] },
@@ -74,5 +84,8 @@ describe("large game wire and storage", () => {
     assert.notEqual(preservedPlayFingerprint({}, { ...decision.board, title: "Another" }, game), fingerprint);
     assert.notEqual(preservedPlayFingerprint({}, decision.board, { ...game, history: game.history.slice(1) }), fingerprint);
     assert.equal(preservedPlayFingerprint({ play: null }, decision.board, null), "legacy-no-game");
+    const quick: Play = { ...large(4), kind: "quick", refine: false, sorted: [0], round: 0, tiers: 2, into: ["S", "A"] };
+    assert.match(preservedPlayFingerprint({}, decision.board, quick)!, /^game-v1:/);
+    assert.notEqual(preservedPlayFingerprint({}, decision.board, quick), preservedPlayFingerprint({}, decision.board, { ...quick, sorted: [0, 1] }));
   });
 });

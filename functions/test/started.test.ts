@@ -94,6 +94,9 @@ describe("a begun list as a device sends it", () => {
     assert.equal(refused({ play: listPlay({ ids: ["0", "017", "3"] }) }), "play");
     assert.equal(refused({ play: listPlay({ scope: ["5"] }) }), "play");
     assert.equal(refused({ play: listPlay({ scope: ["tier-1"] }) }), "play");
+    // "Place into" (23.12.2026): the list's tiers by their places, never the pool.
+    assert.equal(refused({ play: listPlay({ into: ["0", "4"], leaveRest: true }) }), undefined);
+    for (const into of [["5"], ["pool"], ["0", "pool"], ["tier-1"], ["00"]]) assert.equal(refused({ play: listPlay({ into }) }), "play", JSON.stringify(into));
   });
 
   it("takes a device clock running ahead as the server's", () => {
