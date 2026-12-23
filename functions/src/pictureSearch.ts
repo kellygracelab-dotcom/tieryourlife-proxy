@@ -57,6 +57,7 @@ import {
   quickSourcesFor,
   restUntil,
   retryAfterMs,
+  lateWithoutItsOwn,
   sourcesFor,
   STEAM_COUNTRY,
   steamAppIds,
@@ -73,7 +74,7 @@ import {
 } from "./pictureSources";
 import { noteDenied, noteSourceDenied } from "./pictureAlarms";
 import { commonsPictureOf } from "./pictureAttribution";
-import { catalogueKeys, chooseEntity, entityFacts, entityKey, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
+import { catalogueKeys, chooseEntity, entityFacts, entityKey, isAnimal, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
 import { chargeSearch, retryAfterSeconds, type SearchCharge } from "./pictureSearchLimit";
 import { rankFor, scoreFor, sectionWant } from "./pictureOrder";
 import { dayKey } from "./quota";
@@ -94,6 +95,7 @@ import {
   wantKey,
   wikipediaOf,
   wikipediaSuggestion,
+  type Described,
   type JudgedHit,
   type Retry,
   type Want,
@@ -555,6 +557,8 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
     if (quick && "limited" in quick) return quick;
     const rest = hasSlowSources(input.scope) || webLater || late.length > 0;
     const lateOnes = late.length > 0 ? { late } : {};
+    // What was heard is kept for the whole search, which comes next.
+    if (quick && lateWithoutItsOwn(input.scope, late)) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
     return quick ? { ...quick, rest, ...lateOnes } : rest ? { items: [], hasMore: false, notices: [], rest, ...lateOnes } : null;
   }
 
@@ -1083,6 +1087,8 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
     const one = facts.get(candidate.hit.id.slice("wikidata:".length));
     const kind = one ? kindOfFacts(one, want, input.scope) : null;
     if (kind) candidate.hit = { ...candidate.hit, kind };
+    // A pub or a team called "Penguin" goes below the animals of an animals search.
+    if (one && input.scope === "animals" && !isAnimal(one)) candidate.hit = { ...candidate.hit, stray: true } as Described;
   }
   const [candidates, firstById] = await Promise.all([
     pictured.length === 0 ? pictured : fitting(pictured, wantsCovers(input.scope)),

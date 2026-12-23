@@ -188,6 +188,19 @@ export function isFoodEntity(facts: EntityFacts): boolean {
     && !(["film", "tv", "games", "notAThing"] as const).some((kind) => anyIn(kind, facts.classes));
 }
 
+const ANIMAL_WORDS = /\b(animals?|mammals?|birds?|fish(es)?|sharks?|reptiles?|snakes?|lizards?|amphibians?|insects?|arachnids?|spiders?|crustaceans?|molluscs?|dog breed|cat breed|horse breed)\b/i;
+const PLANT_WORDS = /\b(plants?|trees?|shrubs?|fung(us|i)|mushrooms?)\b/i;
+
+/**
+ * Whether an item is an animal, by its classes or its English description: Wikidata classes the dog, the
+ * cat and the dolphin as common names, not as taxa. The table's taxa are plants too, which are none.
+ */
+export function isAnimal(facts: EntityFacts): boolean {
+  const about = facts.about ?? "";
+  if (factsFit(facts, null, "animals") === true) return !PLANT_WORDS.test(about) || ANIMAL_WORDS.test(about);
+  return kindOfFacts(facts) === null && ANIMAL_WORDS.test(about);
+}
+
 /** Whether an item is what the list wants: undefined where the list says nothing this can check. */
 export function factsFit(facts: EntityFacts, want: Want | null, scope: PictureScope): boolean | undefined {
   if (scope === "food") return isFoodEntity(facts);

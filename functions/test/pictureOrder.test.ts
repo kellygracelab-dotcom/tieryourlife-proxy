@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { Chosen } from "../src/pictureEntity";
-import { builtInWant, hintOf, trimmedTail, type Want } from "../src/pictureIntent";
+import { isAnimal, type Chosen, type EntityFacts } from "../src/pictureEntity";
+import { builtInWant, hintOf, trimmedTail, type Described, type Want } from "../src/pictureIntent";
 import { rankFor, scoreFor, sectionWant } from "../src/pictureOrder";
 import { goodMatches, mergeHits, quickSourcesFor, tmdbKeyOf, type PictureHit } from "../src/pictureSources";
 
@@ -92,5 +92,44 @@ describe("the order of a search made with the All filter (25.11.2026)", () => {
     assert.equal(hintOf("Игра престолов"), null);
     assert.equal(hintOf("борщ"), null);
     assert.equal(trimmedTail("Игра престолов"), null);
+  });
+});
+
+/** What iNaturalist and Wikidata answered in the Animals section on 23.12.2026, six hits each. */
+const animals = JSON.parse(readFileSync(join(__dirname, "..", "..", "test", "picture-animals-cases.json"), "utf-8")) as (Case & { lang: string })[];
+
+describe("the order of an Animals search (23.12.2026)", () => {
+  const input = (q: string) => ({ typed: q, scope: "animals" as const, want: builtInWant("animals") });
+  const shown = (one: Case) => {
+    const chosen = one.parts.find((part) => part.source === "wikidata")?.chosen ?? null;
+    return mergeHits(one.q, one.parts.map((part) => part.hits), "animals", rankFor(input(one.q), chosen), scoreFor(input(one.q), chosen)) as Described[];
+  };
+
+  it("begins with iNaturalist's animals, then Wikidata's, and ends with their namesakes: 17 animals in three languages", () => {
+    assert.equal(animals.length, 51);
+    for (const one of animals) {
+      const order = shown(one).map((hit) => (hit.source === "inaturalist" ? 0 : hit.stray ? 2 : 1));
+      assert.equal(order[0], 0, `${one.lang} ${one.q}`);
+      assert.deepEqual(order, [...order].sort(), `${one.lang} ${one.q}`);
+    }
+  });
+
+  it("puts a match by the name shown before one by a part of another name", () => {
+    const first = (q: string, lang: string) => shown(animals.find((one) => one.q === q && one.lang === lang)!)[0]?.title;
+    assert.equal(first("Penguin", "en"), "Banded Penguins", "not the fruit flies iNaturalist finds by \"Penguin Fruitflies\"");
+    assert.equal(first("Brown bear", "en"), "Brown Bear");
+    assert.equal(first("Kingfisher", "en"), "Large Crested Kingfishers");
+    assert.equal(first("Cat", "en"), "Domestic Cat", "the whole other name counts as the name");
+  });
+
+  it("knows an animal by its class or, where Wikidata classes only a common name, by its description", () => {
+    const facts = (classes: number[], about: string): EntityFacts => ({ id: "Q1", classes, supers: [], jobs: [], performers: [], sitelinks: 1, names: ["x"], about, pictured: true, ids: {} });
+    const TAXON = 16521;
+    const COMMON_NAME = 55983715;
+    assert.equal(isAnimal(facts([TAXON], "species of mammal")), true);
+    assert.equal(isAnimal(facts([TAXON], "species of plant, commonly used as a stimulant")), false);
+    assert.equal(isAnimal(facts([COMMON_NAME], "small domesticated carnivorous mammal")), true);
+    assert.equal(isAnimal(facts([515], "town in Tasmania, Australia")), false);
+    assert.equal(isAnimal(facts([11424], "2022 film about a dog and other animals")), false, "a film about animals is a film");
   });
 });
