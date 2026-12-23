@@ -829,8 +829,9 @@ Board body: `{title, displayMode?, category?, coverImageUrl?, coverPictureId?, c
   - `smart` with `into`: `tiers` stays any whole number from 1 to `count`. The clients' rule, with k = `into.length`: `min(k, count)`, or `min(k + 1, count)` with `leaveRest`; for one tier without `leaveRest` it is `count`, as with `keepTier`, so the cards are put in order inside it.
   - `quick`, `place`, `edges`: `into` is required, `tiers` = `into.length`, `refine` is `false`, `round` is `0`, no `leaveRest`.
   - `quick` (Quick sort): 2–6 tiers, also when there are fewer cards. `sorted` (required, right after `history`): at most `count` whole numbers, the answer for each card in the order the seed shuffles them: its place in `into`, or `-1` for a skip (it stays in Cards left). `history` is empty until `sorted` has `count` answers; its duels are between cards answered `0`, which the server does not check, as the shuffle is the clients'.
-  - `place` (Place the new cards): `ids` are the new cards, one at least, then one typical card of each `into` tier from the top.
+  - `place` (Place the new cards): `ids` are the new cards, one at least, then one typical card of each `into` tier from the top; 2 tiers or more.
   - `edges` (Check the tier edges): 2 tiers or more; `ids` are the edge cards grouped by tier from the top, and `groups` (required, right after `tiers`) says how many each tier has: `into.length` whole numbers of 1 or more, `count` in all.
+  - The game in a board's `fingerprint` (the clients' own; the server only stores it): `sorted`, also when empty, goes right after `history`; `into`, `leaveRest`, `groups` and `tiers` stay out, being fixed at the start. Shared examples: `functions/test/play-fingerprint-vectors.json`, which Android and Web copy unchanged.
   - How many duels a game may ask is the clients' engine; the server holds only `MAX_PLAY_HISTORY`.
   - A client that knows the kind but not `into` drops `into` when it writes the game back, and finishes it over all the tiers. So both clients read the new keys before either writes them.
 

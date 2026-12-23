@@ -260,6 +260,7 @@ describe("the games of 23.12.2026", () => {
 
   it("placing needs a new card besides each tier's typical one, and edges a card of each of two tiers or more", () => {
     assert.equal(readPlay(place({ tiers: 5, into: ids })), null, "no new card");
+    assert.equal(readPlay(place({ tiers: 1, into: ["S"] })), null, "one tier");
     for (const wrong of [{ groups: undefined }, { groups: [2, 2] }, { groups: [5, 0] }, { groups: [5] }, { tiers: 3 }, { tiers: 1, into: ["S"], groups: [5] }]) {
       assert.equal(readPlay(edges(wrong)), null, JSON.stringify(wrong));
     }

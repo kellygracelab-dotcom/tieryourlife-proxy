@@ -294,11 +294,12 @@ function kindAnswers(source: Record<string, unknown>, kind: PlayKind, count: num
     if (!Array.isArray(sorted) || sorted.length > count || !sorted.every((one) => isInteger(one, QUICK_SKIP, into - 1))) return null;
     return duels > 0 && sorted.length < count ? null : { sorted: [...(sorted as number[])] };
   }
+  // A ranked board: two tiers with cards in them, at least.
+  if (into < 2) return null;
   // The new cards, one at least, then a typical card of each tier.
   if (kind === "place") return count > into ? {} : null;
   const { groups } = source;
-  // An edge lies between two tiers.
-  if (into < 2 || !Array.isArray(groups) || groups.length !== into || !groups.every((one) => isInteger(one, 1, count))) return null;
+  if (!Array.isArray(groups) || groups.length !== into || !groups.every((one) => isInteger(one, 1, count))) return null;
   return (groups as number[]).reduce((sum, one) => sum + one, 0) === count ? { groups: [...(groups as number[])] } : null;
 }
 
