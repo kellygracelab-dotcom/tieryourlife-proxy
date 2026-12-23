@@ -303,6 +303,10 @@ export const FEATURES = [
   "game.king.start", "game.king.done",
   "game.bracket.start", "game.bracket.done",
   "game.losers.start", "game.losers.done",
+  // The games of 23.12.2026: Quick sort, Place the new cards, Check the tier edges (`play.kind`).
+  "game.quick.start", "game.quick.done",
+  "game.place.start", "game.place.done",
+  "game.edges.start", "game.edges.done",
   "share.image", "share.link",
   "picture.own", "picture.link",
   "picture.pick.commons", "picture.pick.tmdb", "picture.pick.igdb", "picture.pick.inaturalist", "picture.pick.wikidata",
