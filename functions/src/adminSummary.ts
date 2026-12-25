@@ -15,6 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { getFirestore } from "firebase-admin/firestore";
+import { markedRun } from "./jobRuns";
 import { queueCounts, queueTotal, type QueueCounts } from "./queueCounts";
 import { devicesFor } from "./pushAddress";
 import { realPushSender, sendEach, type PushSender, type SendResult, type StoredToken } from "./pushTokens";
@@ -120,7 +121,7 @@ export async function runAdminSummary(nowMs: number, tools: SummaryTools): Promi
 
 export const adminSummary = onSchedule(
   { schedule: CHECK_EVERY, timeZone: "Etc/UTC", region: "europe-west1", timeoutSeconds: 120, memory: "256MiB" },
-  async () => {
+  () => markedRun("adminSummary", async () => {
     const run = await runAdminSummary(Date.now(), {
       counts: queueCounts,
       owners: () => ownerUids(),
@@ -128,5 +129,5 @@ export const adminSummary = onSchedule(
       send: await realPushSender(),
     });
     if (run.move !== null) console.log(`Admin summary: ${JSON.stringify({ move: run.move, total: queueTotal(run.counts), ...(run.sent ?? { devices: 0 }) })}`);
-  },
+  }),
 );

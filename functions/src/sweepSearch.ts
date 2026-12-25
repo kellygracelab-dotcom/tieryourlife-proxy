@@ -1,6 +1,7 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { defineSecret } from "firebase-functions/params";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { markedRun } from "./jobRuns";
 import { titleNames } from "./editorial";
 import { isDemoEmulator, secretsOutsideDemo } from "./emulator";
 import { parseTranslations, searchKeysFor, SEARCH_TRANSLATED, translationPrompt } from "./search";
@@ -33,7 +34,7 @@ export const sweepSearch = onSchedule(
     timeoutSeconds: 300,
     memory: "256MiB",
   },
-  async () => {
+  () => markedRun("sweepSearch", async (run) => {
     const db = getFirestore();
     let done = 0;
     for (const source of SOURCES) {
@@ -42,7 +43,10 @@ export const sweepSearch = onSchedule(
         const docs = waiting.docs.slice(start, start + BATCH);
         const names = docs.map((doc) => String(doc.get(source.name) ?? ""));
         const translated = await translate(names);
-        if (translated === null) continue;
+        if (translated === null) {
+          run.trouble("translate");
+          continue;
+        }
         await Promise.all(
           docs.map(async (doc, at) => {
             const keys = sweptKeys(names[at], doc.get("names"), doc.get("translations"), translated[at]);
@@ -63,7 +67,7 @@ export const sweepSearch = onSchedule(
       await batch.commit();
     }
     console.log(`Search sweep: translated ${done}, dropped ${stale.size} old picture answers`);
-  },
+  }),
 );
 
 /** The keys of a name, of the names it was already given (a topic's, or a house list's translations), and of the model's. */

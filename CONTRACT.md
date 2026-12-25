@@ -10,7 +10,7 @@ The one description of what the proxy answers, read by the website and by the An
 - [Public image addresses](#public-image-addresses)
 - [Limits](#limits)
 - [`lists`](#lists): feed, publishing, follows, reports, rankings, topics, sections, staff, house lists, picture search
-- [Usage statistics](#usage-statistics): server counters, `POST /lists/stats`, `GET /lists/admin/stats`
+- [Usage statistics](#usage-statistics): server counters, `POST /lists/stats`, `GET /lists/admin/stats`, `GET /lists/admin/jobs`
 - [`boards`](#boards)
 - [`adoptGuestCredits`, `credits`, `generate`, `tmdb`](#adoptguestcredits)
 - [Background functions](#background-functions)
@@ -797,6 +797,29 @@ Before the apps send batches (stage 2), the client-side numbers are 0: show them
 
 The waiting states are not errors: no error line in the logs, no alert. `crashlytics.state` defaults to `waiting_for_dataset` until the first night's run.
 
+### `GET /lists/admin/jobs` (scheduled jobs)
+
+Since 25.12.2026. **The owner only** (`403 NOT_YOURS`, with `detail: "owner_only"` for a moderator). What each scheduled job did last; reads only, `Cache-Control: no-store`. `200`:
+
+```text
+atMs      when this was read
+failing   how many jobs to look at: failuresInRow above 0, or state "late"
+jobs      always these seven, in this order:
+          refreshPictures, copyPicturesSoon, sweepPictures, sweepGuests, sweepSearch, scorePopular, adminSummary
+          each {id, everyMinutes, state, lastStartedAtMs, lastOkAtMs, lastTookMs, lastFailure, failuresInRow}
+state     "ok"       the last run ended well
+          "running"  one is going now; failuresInRow still tells of the runs before it
+          "partly"   it ended, but the parts named in lastFailure.parts did not
+          "failed"   it ended with an error
+          "stopped"  it began and never ended: out of memory or out of time
+          "late"     the next run did not begin when it should have
+          "waiting"  no run since the marks began; daily jobs say so for up to a day after 25.12.2026
+lastFailure  {atMs, kind: "failed" | "partly" | "stopped", code: string | null, parts: string[]} | null;
+             it stays after the job is well again, with failuresInRow 0
+```
+
+Every `...AtMs` and `lastTookMs` is a number or null. `code` is an error's code or name ("8", "TypeError"), never its text: that stays in the server's log. Parts today: `refresh` (refreshPictures); `deletions`, `unpublishing`, `publishAfter` (copyPicturesSoon); `uploadOwners`, `facePhotos` (sweepPictures); `bans`, `statistics`, `dailyCounters`, `searchMisses`, `pushes`, `pictureWarm`, `crashlytics`, `accountCounts`, `guests`, `guestPushes` (sweepGuests); `translate` (sweepSearch). A client shows a `state`, a job or a part it does not know as it comes. Kept in `jobRuns/{job}` with no person in it.
+
 ## `boards`
 
 The copy of a person's boards their account keeps. Not the published list: the board itself, pool and trash included. All routes: App Check and user.
@@ -1015,7 +1038,7 @@ Nothing is sold or given to advertisers, and no analytics company is involved. N
 
 The Proxy's log lines carry no names and no search words, except a uid in three rare lines (a guest's credits moved to an account, the guest sweep of a guest with credits, a failed picture sweep path). The platform logs every request by itself: address, user agent and the URL with its query (a search's words). Cloud Logging's retention is the project's setting, not code.
 
-Records with no person in them, or kept briefly: `listStats` (each list's figures by day, nobody named), `listOpeners` (a hash per reader, list and day, two days), `pictureLooks` (a section's or topic's picture checked), `config/popularScore` (the daily score's last run), `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`, `projectSpend` (counts by the month only).
+Records with no person in them, or kept briefly: `jobRuns` (each scheduled job's last run, overwritten by the next), `listStats` (each list's figures by day, nobody named), `listOpeners` (a hash per reader, list and day, two days), `pictureLooks` (a section's or topic's picture checked), `config/popularScore` (the daily score's last run), `webCdnPurges` (list ids and file paths), `pictureDeletions` (paths whose deletion is retried), `unpublishings` (a withdrawal being finished), `pictureWarmJobs`, `publishAfterJobs`, `pictureChecks`, `projectSpend` (counts by the month only).
 
 ### After erasing an account
 

@@ -340,6 +340,7 @@ import { phaseClock } from "./phaseClock";
 import { countToday, nextDayMs } from "./dailyCount";
 import { routeUploadQuota } from "./uploadQuota";
 import { platformOf, routeAdminStats, routeClientStats, watchRequest } from "./stats";
+import { markedRun, readJobs } from "./jobRuns";
 import { finishOwnUnpublishing, finishUnpublishing, realUnpublishingTools, unpublishingOf, unpublishingRecord } from "./unpublishing";
 import {
   cleanTopicName,
@@ -426,6 +427,8 @@ const COVER_PATH = "cover";
 const SEARCH_MISSES_PATH = "search-misses";
 /** `POST /lists/stats` (a client's usage batch) and `GET /lists/admin/stats` (the owner's screen). */
 const STATS_PATH = "stats";
+/** `/lists/admin/jobs`: what each scheduled job did last (src/jobRuns.ts). */
+const JOBS_PATH = "jobs";
 const PICTURES_PATH = "pictures";
 const SEARCH_MISSES = "searchMisses";
 const CANDIDATES_PATH = "candidates";
@@ -6763,6 +6766,12 @@ async function routeAdmin(
   if (method === "GET" && rest.length === 1 && rest[0] === STATS_PATH) {
     return await routeAdminStats(query, response, (await roleOf(identity)) === "owner");
   }
+  if (method === "GET" && rest.length === 1 && rest[0] === JOBS_PATH) {
+    const role = await roleOf(identity);
+    if (role !== "owner") return void response.status(403).json({ error: "Not yours", code: "NOT_YOURS", ...(role === null ? {} : { detail: "owner_only" }) });
+    response.setHeader("Cache-Control", "no-store");
+    return void response.status(200).json(await readJobs(Date.now()));
+  }
   response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
 }
 
@@ -7984,8 +7993,8 @@ export async function runPopularScore(nowMs: number): Promise<Record<string, unk
 /** The daily score, after midnight UTC so yesterday is whole (src/feedMarks.ts). */
 export const scorePopular = onSchedule(
   { schedule: "20 0 * * *", timeZone: "Etc/UTC", region: "europe-west1", timeoutSeconds: 540, memory: "512MiB" },
-  async () => {
+  () => markedRun("scorePopular", async () => {
     const run = await runPopularScore(Date.now());
     console.log("Popular score", run);
-  },
+  }),
 );
