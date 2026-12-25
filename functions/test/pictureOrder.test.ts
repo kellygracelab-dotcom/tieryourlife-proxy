@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isAnimal, type Chosen, type EntityFacts } from "../src/pictureEntity";
 import { builtInWant, hintOf, trimmedTail, type Described, type Want } from "../src/pictureIntent";
-import { rankFor, scoreFor, sectionWant } from "../src/pictureOrder";
+import { ANIMALS_ENOUGH, isPlantAbout, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "../src/pictureOrder";
 import { goodMatches, mergeHits, quickSourcesFor, tmdbKeyOf, type PictureHit } from "../src/pictureSources";
 
 /** Real catalogue answers of searches made with the All filter, kept by the server on 24.11.2026, eight hits each. */
@@ -84,6 +84,17 @@ describe("the order of a search made with the All filter (25.11.2026)", () => {
     assert.deepEqual(mergeHits("Tom Hanks", [[{ ...person, title: "Tom Hanks" }], [{ ...thing, title: "Tom Hanks filmography" }]], "all", rankFor({ typed: "Tom Hanks", scope: "all" }), scoreFor({ typed: "Tom Hanks", scope: "all" })).map((one) => one.kind), ["person", "thing"]);
   });
 
+  it("knows a plant by Wikidata's short description, and waits for it only in All, on a board that wants no other kind", () => {
+    for (const about of ["genus of plants", "species of flowering plant in the family of Asteraceae", "род растений семейства Розовые", "род деревьев и кустарников семейства Буковые", "рід рослин", "especie de planta", "genre de plantes", "Pflanzengattung", "gatunek roślin"]) assert.ok(isPlantAbout(about), about);
+    for (const about of ["power plant in Ohio", "species of big cat", "2016 film", "female given name", "вид хищных млекопитающих", "", undefined]) assert.equal(isPlantAbout(about), false, String(about));
+    const both = ["wikidata", "inaturalist"] as const;
+    assert.equal(plantsStillComing({ scope: "all" }, both, true), true);
+    assert.equal(plantsStillComing({ scope: "all" }, both, false), false);
+    assert.equal(plantsStillComing({ scope: "all" }, ["inaturalist"], true), false, "Wikidata's rose is there");
+    assert.equal(plantsStillComing({ scope: "all", want: { kind: "scope", scope: "games" } }, both, true), false);
+    assert.equal(plantsStillComing({ scope: "games" }, both, true), false);
+  });
+
   it("takes a kind word at the end as a hint for the second attempt only", () => {
     assert.equal(trimmedTail("борщ блюдо"), "борщ");
     assert.deepEqual(hintOf("борщ блюдо"), { kind: "type", type: "food" });
@@ -99,10 +110,10 @@ describe("the order of a search made with the All filter (25.11.2026)", () => {
 const animals = JSON.parse(readFileSync(join(__dirname, "..", "..", "test", "picture-animals-cases.json"), "utf-8")) as (Case & { lang: string })[];
 
 describe("the order of an Animals search (23.12.2026)", () => {
-  const input = (q: string) => ({ typed: q, scope: "animals" as const, want: builtInWant("animals") });
-  const shown = (one: Case) => {
+  const input = (q: string, language: string) => ({ typed: q, scope: "animals" as const, want: builtInWant("animals"), language });
+  const shown = (one: Case & { lang: string }) => {
     const chosen = one.parts.find((part) => part.source === "wikidata")?.chosen ?? null;
-    return mergeHits(one.q, one.parts.map((part) => part.hits), "animals", rankFor(input(one.q), chosen), scoreFor(input(one.q), chosen)) as Described[];
+    return mergeHits(one.q, one.parts.map((part) => part.hits), "animals", rankFor(input(one.q, one.lang), chosen), scoreFor(input(one.q, one.lang), chosen)) as Described[];
   };
 
   it("begins with iNaturalist's animals, then Wikidata's, and ends with their namesakes: 17 animals in three languages", () => {
@@ -120,6 +131,38 @@ describe("the order of an Animals search (23.12.2026)", () => {
     assert.equal(first("Brown bear", "en"), "Brown Bear");
     assert.equal(first("Kingfisher", "en"), "Large Crested Kingfishers");
     assert.equal(first("Cat", "en"), "Domestic Cat", "the whole other name counts as the name");
+  });
+
+  it("puts the animals the word names before those it only stands beside, or begins (25.12.2026)", () => {
+    const titles = (q: string, lang: string, count: number) => shown(animals.find((one) => one.q === q && one.lang === lang)!).slice(0, count).map((hit) => hit.title);
+    assert.deepEqual(titles("Elephant", "en", 4), ["African Elephants", "African Savanna Elephant", "Elephant Weevil", "Elephant Hawkmoth"]);
+    assert.deepEqual(titles("Слон", "ru", 6), ["Африканские слоны", "Саванный слон", "Морские слоны", "Северный морской слон", "Слоники-листогрызы", "Слоники листовые"]);
+    assert.equal(titles("Дельфин", "ru", 6)[5], "Дельфиновые чайки", "gulls first before");
+    assert.equal(titles("Лиса", "ru", 1)[0], "Обыкновенная лисица", "found by its other name, before a fish called a fox");
+    assert.deepEqual(titles("Dog", "en", 3), ["Domestic Dog", "Wolves and Dogs", "Coyote"], "cicadas and ticks after");
+  });
+
+  it("reads where a language puts the animal in its name", () => {
+    const order = (q: string, language: string, names: string[]) => {
+      const hits = names.map((title): PictureHit => ({ id: title, title, subtitle: null, imageUrl: `https://x/${title}`, thumbUrl: null, source: "inaturalist", kind: "animal" }));
+      return mergeHits(q, [hits], "animals", rankFor(input(q, language)), scoreFor(input(q, language))).map((hit) => hit.title);
+    };
+    assert.deepEqual(order("Hedgehog", "en", ["Hedgehog Slug", "Hedgehog Gall Wasp", "West European Hedgehog"]), ["West European Hedgehog", "Hedgehog Slug", "Hedgehog Gall Wasp"]);
+    assert.deepEqual(order("Bär", "de", ["Bärtierchen", "Braunbär"]), ["Braunbär", "Bärtierchen"], "one word in German");
+    assert.deepEqual(order("クマ", "ja", ["クマバチ属", "クマ属", "ツキノワグマ", "ヒグマ", "アメリカクマ"]).slice(0, 2), ["クマ属", "アメリカクマ"], "a genus is the animal with one more letter");
+    assert.deepEqual(order("Oso", "es", ["Pez oso", "Hormiga de oso negro", "Oso pardo"]), ["Pez oso", "Oso pardo", "Hormiga de oso negro"], "first or last");
+    assert.deepEqual(order("Лиса", "ru", ["Рыба-лиса", "Полярная лиса"]), ["Полярная лиса", "Рыба-лиса"]);
+    assert.deepEqual(order("Elephant", "ru", ["Elephant Weevil", "African Elephant"]), ["African Elephant", "Elephant Weevil"], "English typed on a Russian phone");
+  });
+
+  it("leaves out what is no animal once the animals fill a screen, and on further pages", () => {
+    const hits = (animalsFound: number, strays: number) => [
+      ...Array.from({ length: animalsFound }, (_, at) => ({ id: `a${at}` })),
+      ...Array.from({ length: strays }, (_, at) => ({ id: `s${at}`, stray: true })),
+    ] as unknown as Described[];
+    assert.equal(withoutStrays(hits(ANIMALS_ENOUGH, 3), 1).length, ANIMALS_ENOUGH);
+    assert.equal(withoutStrays(hits(ANIMALS_ENOUGH - 1, 3), 1).length, ANIMALS_ENOUGH + 2, "a few animals: the rest stays below");
+    assert.equal(withoutStrays(hits(1, 3), 2).length, 1);
   });
 
   it("knows an animal by its class or, where Wikidata classes only a common name, by its description", () => {

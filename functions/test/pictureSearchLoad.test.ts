@@ -1000,6 +1000,55 @@ describe("a quick search's deadline (26.11.2026)", () => {
     releaseAnimals();
   });
 
+  it("shows nothing yet in All for a plant's name while both catalogues that know plants are late (25.12.2026)", async () => {
+    const lateBoth = (about: string) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const plain = globalThis.fetch;
+      mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        if (url.searchParams.get("action") === "wbsearchentities") return Response.json({ search: [{ id: "Q140", description: about }] });
+        if (url.host === "api.inaturalist.org" || url.searchParams.get("action") === "wbgetentities") await held;
+        return plain(input);
+      });
+      return release;
+    };
+    let release = lateBoth("genus of plants");
+    const quick = await get({ q: "Rose", part: "quick" });
+    assert.deepEqual(quick.body, { items: [], hasMore: false, notices: [], rest: true });
+    const films = await get({ q: "Rose", part: "quick", section: "films" }, "another");
+    assert.equal(films.body.rest, true);
+    release();
+    assert.ok(items(await get({ q: "Rose" })).length > 0, "the whole answer brings everything");
+    release = lateBoth("2016 film");
+    assert.ok(items(await get({ q: "Lion", part: "quick" })).length > 0, "any other name keeps its quick answer");
+    release();
+  });
+
+  it("leaves out a namesake that is no animal once twelve animals are found, and still takes the name as found (25.12.2026)", async () => {
+    const plain = globalThis.fetch;
+    let count = 12;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const answer = await plain(input);
+      if (url.pathname !== "/v1/taxa/autocomplete") return answer;
+      const { results } = await answer.json() as { results: Record<string, unknown>[] };
+      return Response.json({ results: Array.from({ length: count }, (_, at) => ({ ...results[0], id: at + 1, preferred_common_name: `Lion of place ${at + 1}`, default_photo: { ...(results[0]!.default_photo as object), id: at + 1, medium_url: `https://inaturalist-open-data.s3.amazonaws.com/photos/${at + 1}/medium.jpg` } })) });
+    });
+    // Wikidata's "Lion" is neither classed nor described as an animal here.
+    const many = await get({ q: "Lion", scope: "animals" });
+    assert.equal(items(many).length, 12);
+    assert.ok(items(many).every((hit) => hit.source === "inaturalist"));
+    assert.equal(many.body.searchedAs, undefined, "the namesake told that the name was found: nothing else is searched");
+    assert.equal(items(await get({ q: "Lion", scope: "animals" })).length, 12, "the same from the cache");
+    count = 11;
+    const few = await get({ q: "Lion", scope: "animals", lang: "de" });
+    assert.equal(items(few).length, 12);
+    assert.equal(items(few)[11]?.source, "wikidata", "with fewer animals it stays, last");
+  });
+
   it("asks a catalogue once more in the whole search when the quick search's request to it failed after the quick answer", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
