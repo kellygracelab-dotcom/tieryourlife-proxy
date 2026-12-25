@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isAnimal, type Chosen, type EntityFacts } from "../src/pictureEntity";
 import { builtInWant, hintOf, trimmedTail, type Described, type Want } from "../src/pictureIntent";
-import { enoughAnimals, isPlantAbout, namesPlant, plantsFirst, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "../src/pictureOrder";
+import { animalsSoFar, isPlantAbout, namesPlant, plantsOf, rankFor, scoreFor, sectionWant, withoutStrays } from "../src/pictureOrder";
 import { goodMatches, mergeHits, quickSourcesFor, tmdbKeyOf, type PictureHit } from "../src/pictureSources";
 
 /** Real catalogue answers of searches made with the All filter, kept by the server on 24.11.2026, eight hits each. */
@@ -84,18 +84,13 @@ describe("the order of a search made with the All filter (25.11.2026)", () => {
     assert.deepEqual(mergeHits("Tom Hanks", [[{ ...person, title: "Tom Hanks" }], [{ ...thing, title: "Tom Hanks filmography" }]], "all", rankFor({ typed: "Tom Hanks", scope: "all" }), scoreFor({ typed: "Tom Hanks", scope: "all" })).map((one) => one.kind), ["person", "thing"]);
   });
 
-  it("knows a plant by Wikidata's short description, and waits for it only in All, on a board that wants no other kind", () => {
+  it("knows a plant by Wikidata's short description, and looks for it only in All, on a board that wants no other kind", () => {
     for (const about of ["genus of plants", "species of flowering plant in the family of Asteraceae", "род растений семейства Розовые", "род деревьев и кустарников семейства Буковые", "рід рослин", "especie de planta", "genre de plantes", "Pflanzengattung", "gatunek roślin"]) assert.ok(isPlantAbout(about), about);
     for (const about of ["power plant in Ohio", "species of big cat", "2016 film", "female given name", "вид хищных млекопитающих", "", undefined]) assert.equal(isPlantAbout(about), false, String(about));
     assert.equal(namesPlant({ scope: "all" }, [], null, true), true);
     assert.equal(namesPlant({ scope: "all" }, [], null, false), false);
     assert.equal(namesPlant({ scope: "all", want: { kind: "scope", scope: "games" } }, [], null, true), false);
     assert.equal(namesPlant({ scope: "games" }, [], null, true), false);
-    assert.equal(plantsStillComing(["wikidata", "inaturalist"], true, 0), true);
-    assert.equal(plantsStillComing(["inaturalist"], true, 1), true, "one rose is no row of them");
-    assert.equal(plantsStillComing(["inaturalist"], true, 4), false);
-    assert.equal(plantsStillComing(["wikidata"], true, 0), false, "iNaturalist has said what it has");
-    assert.equal(plantsStillComing(["inaturalist"], false, 0), false);
   });
 
   it("takes a kind word at the end as a hint for the second attempt only", () => {
@@ -158,19 +153,20 @@ describe("the order of an Animals search (23.12.2026)", () => {
     assert.deepEqual(order("Elephant", "ru", ["Elephant Weevil", "African Elephant"]), ["African Elephant", "Elephant Weevil"], "English typed on a Russian phone");
   });
 
-  it("shows iNaturalist's animals before their last pictures only when the first of them and a row are there (25.12.2026)", () => {
-    const enough = (q: string, language: string, names: string[], waiting: string[]) => {
+  it("shows of iNaturalist's animals so far only what stays above the ones still coming (25.12.2026)", () => {
+    const soFar = (q: string, language: string, names: string[], waiting: string[]) => {
       const taxa = names.map((title): PictureHit => ({ id: title, title, subtitle: null, imageUrl: "", thumbUrl: null, source: "inaturalist", kind: "animal" }));
-      return enoughAnimals(input(q, language), taxa, new Set(names.filter((name) => !waiting.includes(name))));
+      const shown = animalsSoFar(input(q, language), taxa, new Set(names.filter((name) => !waiting.includes(name))));
+      return shown && [...shown];
     };
-    const bears = ["Brown Bear", "Eurasian Brown Bear", "Kamchatka Brown Bear", "Ussuri Brown Bear", "Kodiak Brown Bear", "Brown Alder Case-bearer"];
-    assert.equal(enough("Brown bear", "en", bears, ["Eurasian Brown Bear"]), true, "the Eurasian one comes below");
-    assert.equal(enough("Brown bear", "en", bears, ["Brown Bear"]), false, "not without the bear itself");
-    assert.equal(enough("Brown bear", "en", bears, ["Eurasian Brown Bear", "Kamchatka Brown Bear", "Kodiak Brown Bear"]), false, "two bears are no row");
-    assert.equal(enough("Cat", "en", ["Domestic Cat", "Small Cats", "Catbirds"], ["Catbirds"]), true, "every cat is there");
-    assert.equal(enough("Видра", "uk", ["Видра", "Видра канадська"], ["Видра"]), false);
-    assert.equal(enough("Zzqx", "en", ["Something else"], []), false, "nothing called so");
-    assert.equal(enough("Zzqx", "en", [], []), false);
+    const hedgehogs = ["Hedgehog Slug", "Common Hedgehog", "Amur Hedgehog", "Hedgehog Gall Wasp", "Long-eared Hedgehog"];
+    assert.deepEqual(soFar("Hedgehog", "en", hedgehogs, ["Amur Hedgehog"]), ["Common Hedgehog", "Long-eared Hedgehog"], "no slug above a hedgehog to come");
+    assert.deepEqual(soFar("Hedgehog", "en", hedgehogs, ["Hedgehog Slug"])?.length, 4, "every hedgehog is there: the wasps too");
+    assert.deepEqual(soFar("Brown bear", "en", ["Brown Bear", "Kodiak Brown Bear", "Brown Alder Case-bearer"], ["Kodiak Brown Bear"]), ["Brown Bear"], "one is enough");
+    assert.equal(soFar("Brown bear", "en", ["Brown Bear", "Kodiak Brown Bear"], ["Brown Bear"]), null, "not without the bear itself");
+    assert.equal(soFar("Видра", "uk", ["Видра", "Видра канадська"], ["Видра"]), null);
+    assert.equal(soFar("Zzqx", "en", ["Something else"], []), null, "nothing called so");
+    assert.equal(soFar("Zzqx", "en", [], []), null);
   });
 
   it("leaves out what is no animal wherever there is an animal, and on further pages", () => {
@@ -200,33 +196,52 @@ describe("the order of an Animals search (23.12.2026)", () => {
 const plants = JSON.parse(readFileSync(join(__dirname, "..", "..", "test", "picture-plants-cases.json"), "utf-8")) as { q: string; lang: string; parts: { source: string; hits: PictureHit[]; chosen?: Chosen; waiting?: string[] }[] }[];
 
 describe("a plant's name in All (25.12.2026)", () => {
-  const shown = (q: string, without: (hit: PictureHit, waiting: string[]) => boolean = () => false, want: Want | null = null) => {
+  const of = (q: string) => {
     const one = plants.find((held) => held.q === q)!;
+    const inaturalist = one.parts.find((part) => part.source === "inaturalist")!;
+    return { one, taxa: inaturalist.hits, waiting: inaturalist.waiting ?? [], chosen: one.parts.find((part) => part.source === "wikidata")?.chosen ?? null };
+  };
+  const whole = (q: string, want: Want | null = null) => {
+    const { one, chosen } = of(q);
     const input = { typed: q, scope: "all" as const, want, language: one.lang };
-    const waiting = one.parts.find((part) => part.source === "inaturalist")?.waiting ?? [];
-    const chosen = one.parts.find((part) => part.source === "wikidata")?.chosen ?? null;
-    const hits = one.parts.map((part) => part.hits.filter((hit) => !without(hit, waiting)));
-    const first = plantsFirst(input, hits.flat(), chosen);
-    return { count: first.size, titles: mergeHits(q, hits, "all", rankFor(input, chosen, first), scoreFor(input, chosen)).map((hit) => hit.title) };
+    const hits = one.parts.map((part) => part.hits);
+    const found = plantsOf(input, hits.flat(), chosen);
+    return { found, titles: mergeHits(q, hits, "all", rankFor(input, chosen, found?.first), scoreFor(input, chosen)).map((hit) => hit.title) };
+  };
+  /** A quick answer's plants while iNaturalist is late: [ready] of its taxa have pictures, Wikidata is there or not. */
+  const quick = (q: string, ready: (hit: PictureHit) => boolean, wikidata: boolean) => {
+    const { one, taxa, chosen } = of(q);
+    const hits = one.parts.flatMap((part) => (part.source === "inaturalist" ? part.hits.filter(ready) : part.source === "wikidata" && !wikidata ? [] : part.hits));
+    const { itself } = plantsOf({ typed: q, scope: "all", language: one.lang }, hits, wikidata ? chosen : null, true, taxa)!;
+    return hits.filter((hit) => itself.has(hit.id)).map((hit) => hit.title);
   };
 
-  it("begins with the plant itself, its genus, then those called so; the rest follows", () => {
-    assert.deepEqual(shown("Tulip").titles.slice(0, 6), ["Tulips", "Tulipa", "Duc van Thol-Tulip", "Two-flowered tulip", "Garden Tulip", "Wild Tulip"]);
-    assert.deepEqual(shown("Rose").titles.slice(0, 6), ["Roses", "Rosa", "Sweet-brier", "Multiflora rose", "Shrubby Rock-roses", "Guelder-rose"]);
-    assert.ok(shown("Tulip").titles.includes("Tulip"), "the manga and the films are still there");
+  it("begins with the plant itself, the flower Wikidata calls so and its genus, then those called so; the rest follows", () => {
+    assert.deepEqual(whole("Rose").titles.slice(0, 6), ["Roses", "Rosa", "rose", "Sweet-brier", "Multiflora rose", "Shrubby Rock-roses"], "the garden rose above a rock-rose");
+    assert.deepEqual(whole("Tulip").titles.slice(0, 6), ["Tulips", "Tulipa", "tulip", "Garden Tulip", "Wild Tulip", "Duc van Thol-Tulip"]);
+    assert.ok(whole("Tulip").titles.includes("Tulip"), "the manga and the films are still there");
   });
 
-  it("has a row of them before iNaturalist's last pictures, and Wikidata's species without iNaturalist", () => {
-    const half = (hit: PictureHit, waiting: string[]) => waiting.includes(hit.id);
-    assert.ok(shown("Tulip", half).count >= 4);
-    assert.ok(shown("Rose", half).count >= 4);
-    const without = (hit: PictureHit) => hit.source === "inaturalist";
-    assert.deepEqual(shown("Tulip", without).titles.slice(0, 3), ["Tulipa", "Tulipa sylvestris", "Tulipa gesneriana"]);
-    assert.ok(shown("Rose", without).count < 4, "Wikidata alone has one rose: the quick search waits");
+  it("shows the plants that are ready, even one, and none that is only called so before them", () => {
+    const { waiting } = of("Rose");
+    // Both catalogues late, as on the site at 20:03 UTC: the genus is read from iNaturalist's names alone.
+    assert.deepEqual(quick("Rose", (hit) => hit.title === "Sweet-brier" || hit.title === "Roseroots" || hit.title === "Guelder-rose", false), ["Sweet-brier"]);
+    assert.deepEqual(quick("Rose", (hit) => !waiting.includes(hit.id), false), ["Roses", "Sweet-brier", "Multiflora rose"]);
+    assert.deepEqual(quick("Rose", () => false, true).sort(), ["Rosa", "rose"], "Wikidata's alone");
+    assert.deepEqual(quick("Rose", (hit) => hit.title === "Guelder-rose", false), [], "a guelder-rose would stand above the roses");
+    assert.ok(quick("Tulip", () => false, true).length >= 4);
   });
 
-  it("leaves a board that wants something else alone", () => {
-    assert.equal(shown("Tulip", () => false, { kind: "scope", scope: "games" }).count, 0);
-    assert.equal(shown("Tulip", () => false, { kind: "general" }).count, 6);
+  it("takes those called so for the plant where the word names a family", () => {
+    const orchid = (title: string, latin: string): PictureHit => ({ id: title, title, subtitle: latin, imageUrl: "https://x/" + title, thumbUrl: null, source: "inaturalist", kind: "plant" });
+    const found = plantsOf({ typed: "Orchid", scope: "all", language: "en" }, [orchid("Sun Orchids", "Thelymitra"), orchid("Orchid Trees", "Bauhinia")], null, true);
+    assert.deepEqual([...found!.itself], ["Sun Orchids"]);
+  });
+
+  it("leaves a board that wants something else alone, and takes no power plant for a flower", () => {
+    assert.equal(whole("Tulip", { kind: "scope", scope: "games" }).found, null);
+    assert.equal(whole("Tulip", { kind: "general" }).found?.first.size, 6);
+    const station: PictureHit = { id: "wikidata:Q1", title: "Rose", subtitle: "power plant in Ohio", imageUrl: "https://x/1", thumbUrl: null, source: "wikidata", kind: "thing" };
+    assert.equal(plantsOf({ typed: "Rose", scope: "all" }, [{ ...station, id: "wikidata:Q2", subtitle: "genus of plants" }, station], null)?.first.has(station.id), false);
   });
 });

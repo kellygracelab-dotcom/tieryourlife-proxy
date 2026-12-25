@@ -79,7 +79,7 @@ import { noteDenied, noteSourceDenied } from "./pictureAlarms";
 import { commonsPictureOf } from "./pictureAttribution";
 import { catalogueKeys, chooseEntity, entityFacts, entityKey, isAnimal, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
 import { chargeSearch, retryAfterSeconds, type SearchCharge } from "./pictureSearchLimit";
-import { enoughAnimals, isPlantAbout, namesPlant, plantsFirst, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "./pictureOrder";
+import { animalsSoFar, isPlantAbout, plantsOf, rankFor, scoreFor, sectionWant, withoutStrays } from "./pictureOrder";
 import { dayKey } from "./quota";
 import { newTrace, noteCache, noteLate, noteResting, timed, timedSource, traced, traceFields } from "./searchTiming";
 import { fold } from "./search";
@@ -124,7 +124,7 @@ const CACHE_FRESH_MS = 3 * 24 * 60 * 60 * 1000;
  * Raised whenever an answer holds something different, so answers kept from before are not served.
  * Raising it also drops three days of answers at once and sends every search back to the catalogues.
  */
-const CACHE_SHAPE = 29;
+const CACHE_SHAPE = 30;
 const WEB_USAGE = "pictureWeb";
 const WEB_SWITCH = "config/pictureWeb";
 /** Out of credits, or refused: the web is left alone this long before it is tried again. */
@@ -567,13 +567,13 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   noteCache(catalogues ? "answer" : known.size > 0 ? `parts ${known.size}` : "miss");
   if (input.quick) {
     const late: PictureSource[] = [];
-    const heardOf: Heard & Shown = {};
-    const quick = await askCatalogues({ ...input, heard: heardOf }, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts, shown: heardOf });
+    const shown: Shown = {};
+    const quick = await askCatalogues({ ...input, heard: {} }, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts, shown });
     if (quick && "limited" in quick) return quick;
     const rest = hasSlowSources(input.scope) || webLater || late.length > 0;
     const lateOnes = late.length > 0 ? { late } : {};
     // What was heard is kept for the whole search, which comes next.
-    if (quick && ((lateWithoutItsOwn(input.scope, late) && heardOf.half !== true) || plantsStillComing(late, heardOf.namesPlant === true, heardOf.plants ?? 0))) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
+    if (quick && shown.nothing === true) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
     return quick ? { ...quick, rest, ...lateOnes } : rest ? { items: [], hasMore: false, notices: [], rest, ...lateOnes } : null;
   }
 
@@ -596,11 +596,9 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   return catalogues.busy === undefined ? withWeb : { ...withWeb, busy: catalogues.busy, retryAt: catalogues.retryAt };
 }
 
-/** What a quick search is about to show: iNaturalist's answer so far, and how many plants where the word names one. */
+/** Told by a quick search: what it found would stand above what is still coming and belongs first, so it shows nothing yet. */
 interface Shown {
-  half?: boolean;
-  namesPlant?: boolean;
-  plants?: number;
+  nothing?: boolean;
 }
 
 /** A catalogue's answer as kept among a quick search's parts, with when it was heard. */
@@ -643,7 +641,8 @@ async function askCatalogues(
   for (const [source, answer] of asked) if (answer) answers.set(source, { ...answer, atMs: Date.now() });
   // iNaturalist late with the last pictures: what it has already is shown, and never kept as its answer.
   const halfway = options.late?.includes("inaturalist") ? input.heard?.halfway : undefined;
-  const half = halfway && halfway.hits.length > 0 && (input.scope !== "animals" || enoughAnimals(input, halfway.taxa, new Set(halfway.hits.map((hit) => hit.id)))) ? { hits: halfway.hits, hasMore: false } : null;
+  const soFar = halfway && input.scope === "animals" ? animalsSoFar(input, halfway.taxa, new Set(halfway.hits.map((hit) => hit.id))) : null;
+  const half = halfway && halfway.hits.length > 0 && (input.scope !== "animals" || soFar) ? { hits: halfway.hits, hasMore: false } : null;
   const found = sources.map((source): SourceAnswer | null => answers.get(source) ?? (source === "inaturalist" ? half : null));
   // A catalogue that refused now, or rests after an earlier refusal, is busy: its gap is said, not hidden.
   const gap = busyGap(sources, new Set(answers.keys()), await restingUntil(), Date.now());
@@ -657,11 +656,14 @@ async function askCatalogues(
   const fast = hits.filter((_, at) => quick.has(sources[at]!));
   // With the All filter, a games board's section says nothing about a borscht (25.11.2026).
   const ordered = { ...input, want: sectionWant(input, hits.flat()) };
-  const named = namesPlant(ordered, hits.flat(), chosen, input.heard?.plant);
-  const plants = plantsFirst(ordered, hits.flat(), chosen, input.heard?.plant);
-  if (options.shown) Object.assign(options.shown, { half: half !== null, namesPlant: named, plants: plants.size });
-  const all = mergeHits(input.typed, hits, input.scope, rankFor(ordered, chosen, plants), scoreFor(ordered, chosen));
-  const items = exactBooksFirst(fast.length < hits.length ? appendNew(mergeHits(input.typed, fast, input.scope, rankFor(ordered, chosen, plants), scoreFor(ordered, chosen)), all) : all, input.typed, input.scope);
+  const plants = plantsOf(ordered, hits.flat(), chosen, input.heard?.plant, halfway?.taxa);
+  // What a person sees first stays on top, so while iNaturalist is late with what belongs there, a quick
+  // search shows only what will: the plants that are ready, or the animals (25.12.2026).
+  const only = !options.late?.includes("inaturalist") ? null : plants ? plants.itself : soFar;
+  if (options.shown && options.late) options.shown.nothing = plants && only ? only.size === 0 : lateWithoutItsOwn(input.scope, options.late) && soFar === null;
+  const all = mergeHits(input.typed, hits, input.scope, rankFor(ordered, chosen, plants?.first), scoreFor(ordered, chosen));
+  const every = exactBooksFirst(fast.length < hits.length ? appendNew(mergeHits(input.typed, fast, input.scope, rankFor(ordered, chosen, plants?.first), scoreFor(ordered, chosen)), all) : all, input.typed, input.scope);
+  const items = only ? every.filter((hit) => only.has(hit.id)) : every;
   const merged: PicturesAnswer = { items, hasMore: found.some((answer) => answer?.hasMore === true), notices: [], ...gap, ...(chosen ? { chosen } : {}) };
   const cache = getFirestore().collection(CACHE);
   // Kept even when nothing answered: the whole search that follows is the same search, not counted again.
