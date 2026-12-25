@@ -900,6 +900,39 @@ describe("stage 1b: the web's first pictures when nothing is found", () => {
     await get({ q: "Zzqx смотреть онлайн", scope: "all" });
     assert.equal(web(), 1);
   });
+
+  it("asks for ten pictures, which cost one credit, and pays once for the same words in every scope and section", async () => {
+    process.env.SERPER_API_KEY = "test-key";
+    const plain = globalThis.fetch;
+    const sent: { num?: number }[] = [];
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("google.serper.dev")) sent.push(JSON.parse(String(init?.body)));
+      return plain(input, init);
+    });
+    const own = items(await get({ q: "Zzqx", scope: "film_tv" })).filter((hit) => hit.source === "web");
+    const all = items(await get({ q: "zzqx", scope: "all" })).filter((hit) => hit.source === "web");
+    await get({ q: "Zzqx", scope: "all", section: "games" });
+    assert.deepEqual(sent.map((one) => one.num), [10]);
+    assert.equal(own.length, 5, "a scope of its own still shows the first five");
+    assert.equal(all.length, 7, "all shows every one of the same answer");
+    await get({ q: "Zzqx", scope: "all", lang: "uk" });
+    assert.equal(sent.length, 2, "another language is another answer");
+    now += 4 * 24 * 60 * 60 * 1000;
+    await get({ q: "Zzqx", scope: "all" });
+    assert.equal(sent.length, 3, "after three days it is asked again");
+  });
+
+  it("pays once for the same words searched twice at the same moment", async () => {
+    process.env.SERPER_API_KEY = "test-key";
+    const plain = globalThis.fetch;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("google.serper.dev")) await new Promise((resolve) => setTimeout(resolve, 50));
+      return plain(input, init);
+    });
+    const both = await Promise.all([get({ q: "Zzqx", scope: "all" }), get({ q: "Zzqx", scope: "all" })]);
+    assert.equal(web(), 1);
+    for (const one of both) assert.equal(items(one).filter((hit) => hit.source === "web").length, 7);
+  });
 });
 
 describe("a quick search's deadline (26.11.2026)", () => {

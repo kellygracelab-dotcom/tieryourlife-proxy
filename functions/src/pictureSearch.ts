@@ -45,6 +45,7 @@ import {
   exactBooksFirst,
   namesakesByPopularity,
   tmdbPopularity,
+  WEB_ASKS_FOR,
   WEB_WHEN_EMPTY,
   fittingPicture,
   searchLanguage,
@@ -70,6 +71,7 @@ import {
   webHits,
   WikidataCandidate,
   wantsCovers,
+  wantsWeb,
   wikidataCandidates,
 } from "./pictureSources";
 import { noteDenied, noteSourceDenied } from "./pictureAlarms";
@@ -1241,9 +1243,44 @@ function webKey(): string | null {
   return key && key.length > 0 ? key : null;
 }
 
-/** The web's pictures for [input] when `decideWeb` says so; [empty]: the search found nothing like the name. */
+/** What the web is answering now, by words and language: two searches for the same words pay once. */
+const askingWeb = new Map<string, Promise<WebOutcome>>();
+
+/**
+ * The web's pictures for [input] when `wantsWeb` says so; [empty]: the search found nothing like the name.
+ * One paid answer serves the same words in every scope and section for three days (25.12.2026): it was paid
+ * for again after "Search everywhere", with another section, and while the first was still coming.
+ */
 async function maybeAskWeb(input: SearchInput, good: number, empty = false): Promise<WebOutcome> {
-  if (input.noWeb === true) return {};
+  if (input.noWeb === true || webKey() === null || !wantsWeb({ scope: input.scope, forced: input.forcedWeb, empty, goodMatches: good })) return {};
+  const id = createHash("sha256").update(["web-answer", WEB_ANSWER_SHAPE, fold(input.typed), webLanguage(input)].join("|")).digest("hex");
+  // Only pictures are shared: a refusal may be the other person's own daily limit.
+  const coming = askingWeb.get(id);
+  if (coming) {
+    const heard = await coming.catch(() => null);
+    if (heard?.hits) return heard;
+  }
+  const asking = keptOrPaidWeb(id, input, good, empty).finally(() => askingWeb.delete(id));
+  askingWeb.set(id, asking);
+  return asking;
+}
+
+/** Raised when a kept web hit changes shape: every word is then paid for again, unlike with [CACHE_SHAPE]. */
+const WEB_ANSWER_SHAPE = 1;
+
+const webLanguage = (input: SearchInput): string => input.language.split("-")[0]!;
+
+async function keptOrPaidWeb(id: string, input: SearchInput, good: number, empty: boolean): Promise<WebOutcome> {
+  const ref = getFirestore().collection(CACHE).doc(id);
+  const kept = await ref.get().catch(() => null);
+  if (kept?.exists && Date.now() - (kept.get("at")?.toMillis?.() ?? 0) < CACHE_FRESH_MS) return { hits: (kept.get("items") as PictureHit[] | undefined) ?? [] };
+  const paid = await payForWeb(input, good, empty);
+  // Through JSON: Firestore refuses a field left undefined.
+  if (paid.hits) await ref.set({ items: JSON.parse(JSON.stringify(paid.hits)), at: Timestamp.now() }).catch(() => undefined);
+  return paid;
+}
+
+async function payForWeb(input: SearchInput, good: number, empty: boolean): Promise<WebOutcome> {
   const db = getFirestore();
   const now = Date.now();
   const today = dayKey(now);
@@ -1267,8 +1304,7 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
     monthlyCeiling: reserve.webSearchPerMonth,
   });
   if (decision === "skip") return {};
-  // Off because nobody set it up is nothing a person can do anything about, and nothing to tell them.
-  if (decision === "off") return webKey() === null ? {} : { notice: "webOff" };
+  if (decision === "off") return { notice: "webOff" };
   if (decision === "dailyLimit") return { notice: "webDailyLimit" };
 
   let reply: globalThis.Response;
@@ -1276,7 +1312,7 @@ async function maybeAskWeb(input: SearchInput, good: number, empty = false): Pro
     reply = await fetch("https://google.serper.dev/images", {
       method: "POST",
       headers: { "X-API-KEY": webKey() ?? "", "Content-Type": "application/json" },
-      body: JSON.stringify({ q: input.typed, num: 20, hl: input.language.split("-")[0] }),
+      body: JSON.stringify({ q: input.typed, num: WEB_ASKS_FOR, hl: webLanguage(input) }),
       signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
     });
   } catch {
