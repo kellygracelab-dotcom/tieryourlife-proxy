@@ -1014,10 +1014,60 @@ describe("a quick search's deadline (26.11.2026)", () => {
     release();
     const full = await get({ q: "Lion", scope: "animals", section: "animals" });
     assert.equal(items(full)[0]?.source, "inaturalist");
-    assert.ok(items(full).some((hit) => hit.source === "wikidata"), "Wikidata's are below");
+    assert.ok(items(full).every((hit) => hit.source === "inaturalist"), "Wikidata's, which is no animal, is left out");
     assert.equal(asked.filter((url) => url.host === "www.wikidata.org").length, wikidataAsked, "what Wikidata said was kept");
     assert.equal(asked.filter((url) => url.pathname === "/v1/taxa/autocomplete").length, 1, "asked once");
     assert.equal(counted(), 1, "one search");
+  });
+
+  /** iNaturalist calls its lions so that the word names them, all of [kind], and holds the observations back. */
+  const lionsComing = (kind: "Animalia" | "Plantae" = "Animalia"): (() => void) => {
+    const plain = globalThis.fetch;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/v1/observations") await held;
+      const answer = await plain(input);
+      if (url.pathname !== "/v1/taxa/autocomplete") return answer;
+      const { results } = (await answer.json()) as { results: { id: number }[] };
+      return Response.json({ results: results.map((one) => ({ ...one, iconic_taxon_name: kind, preferred_common_name: one.id === 1 ? "Lion" : `${"ABCDEFGH"[one.id - 1]} Lion` })) });
+    });
+    return release;
+  };
+
+  it("shows the animals iNaturalist has pictures of already, and the last ones below with the whole search, asking nothing twice (25.12.2026)", async () => {
+    const release = lionsComing();
+    const quick = await get({ q: "Lion", scope: "animals", part: "quick" });
+    const titles = (reply: Reply) => (reply.body.items as { title: string }[]).map((hit) => hit.title);
+    assert.deepEqual(titles(quick), ["Lion", "B Lion", "C Lion", "D Lion"]);
+    assert.equal(quick.body.rest, true);
+    // The same words typed again before the answer is whole: what was heard on the way is for both.
+    assert.deepEqual(titles(await get({ q: "Lion", scope: "animals", part: "quick" })), titles(quick));
+    release();
+    const full = await get({ q: "Lion", scope: "animals" });
+    assert.ok(titles(full).length > 4, "a part of the answer was not kept for the whole");
+    assert.deepEqual(titles(full).slice(0, 4), titles(quick));
+    assert.equal(asked.filter((url) => url.pathname === "/v1/taxa/autocomplete").length, 1, "asked once");
+    assert.equal(counted(), 1, "one search");
+  });
+
+  it("shows the plants iNaturalist has already first in All, where Wikidata says the word names one (25.12.2026)", async () => {
+    const release = lionsComing("Plantae");
+    const plain = globalThis.fetch;
+    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const answer = await plain(input);
+      if (url.host !== "www.wikidata.org") return answer;
+      return Response.json(JSON.parse((await answer.text()).replaceAll("big cat", "genus of plants")));
+    });
+    const quick = await get({ q: "Lion", scope: "all", part: "quick" });
+    const first = (quick.body.items as { source: string; title: string }[]).slice(0, 5);
+    assert.deepEqual(first.map((hit) => hit.source).sort(), ["inaturalist", "inaturalist", "inaturalist", "inaturalist", "wikidata"]);
+    assert.ok(items(quick).some((hit) => hit.source === "tmdb"), "the film after them");
+    release();
   });
 
   it("shows iNaturalist's animals at once in animals when only Wikidata is late, and leaves All as it was", async () => {
@@ -1060,7 +1110,7 @@ describe("a quick search's deadline (26.11.2026)", () => {
     release();
   });
 
-  it("leaves out a namesake that is no animal once twelve animals are found, and still takes the name as found (25.12.2026)", async () => {
+  it("leaves out a namesake that is no animal wherever an animal is found, and still takes the name as found (25.12.2026)", async () => {
     const plain = globalThis.fetch;
     let count = 12;
     mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
@@ -1076,10 +1126,10 @@ describe("a quick search's deadline (26.11.2026)", () => {
     assert.ok(items(many).every((hit) => hit.source === "inaturalist"));
     assert.equal(many.body.searchedAs, undefined, "the namesake told that the name was found: nothing else is searched");
     assert.equal(items(await get({ q: "Lion", scope: "animals" })).length, 12, "the same from the cache");
-    count = 11;
-    const few = await get({ q: "Lion", scope: "animals", lang: "de" });
-    assert.equal(items(few).length, 12);
-    assert.equal(items(few)[11]?.source, "wikidata", "with fewer animals it stays, last");
+    count = 1;
+    assert.deepEqual(items(await get({ q: "Lion", scope: "animals", lang: "de" })).map((hit) => hit.source), ["inaturalist"], "one animal is an answer");
+    count = 0;
+    assert.deepEqual(items(await get({ q: "Lion", scope: "animals", lang: "fr" })).map((hit) => hit.source), ["wikidata"], "with no animal it stays: better than an empty screen");
   });
 
   it("asks a catalogue once more in the whole search when the quick search's request to it failed after the quick answer", async () => {

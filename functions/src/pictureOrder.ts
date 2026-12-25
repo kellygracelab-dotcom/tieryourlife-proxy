@@ -42,13 +42,13 @@ function rankingWant(want: Want | null, chosen: Chosen | null): Want | null {
  * How a search ranks hits for what its list wants. The [chosen] item's pictures come before all: its
  * catalogue's first, then its own from Commons (stage 2).
  */
-export function rankFor(input: OrderInput, chosen: Chosen | null = null): (hit: PictureHit) => number {
+export function rankFor(input: OrderInput, chosen: Chosen | null = null, plants: ReadonlySet<string> = new Set()): (hit: PictureHit) => number {
   const want = rankingWant(input.want ?? null, chosen);
   const keys = new Set(chosen?.keys ?? []);
   // The item's own Wikidata picture comes first where it shows a kind, or where nothing else does ("all"):
   // an animals list keeps iNaturalist's "Octopus" above Wikidata's "Octopoda".
   const lifted = (hit: PictureHit) => hit.source !== "wikidata" || hit.kind !== "thing" || input.scope === "all";
-  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : wantRank(hit, input.scope, want) + ((hit as Described).stray ? 1 : 0));
+  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : plants.has(hit.id) ? -0.5 : wantRank(hit, input.scope, want) + ((hit as Described).stray ? 1 : 0));
 }
 
 /** Whether a person ranks after a thing that matches as well: everywhere but on a board of people, music or sport. */
@@ -111,16 +111,34 @@ function animalScore(hit: PictureHit, typed: string, language: string): number {
   return Math.min(title, alias) < 3 ? 2.5 : 3;
 }
 
-/** Animals enough to fill a first screen: with as many, what is no animal is left out. */
-export const ANIMALS_ENOUGH = 12;
-
 /**
- * An animals search without the pubs, villages and teams of the same name (25.12.2026), where there are
- * animals enough to look at, and on every further page. With fewer they stay below the animals.
+ * An animals search without the pubs, villages and teams of the same name (25.12.2026): "Видра" in
+ * Ukrainian showed six otters, then villages. They stay only where a first page has nothing else.
  */
 export function withoutStrays<T extends PictureHit>(hits: readonly T[], page: number): T[] {
   const animals = hits.filter((hit) => !(hit as Described).stray);
-  return page > 1 || animals.length >= ANIMALS_ENOUGH ? animals : [...hits];
+  return page > 1 || animals.length > 0 ? animals : [...hits];
+}
+
+/** The animal itself, by its name or another name of its: see `animalScore`. */
+const NAMED = 1.5;
+/** Called so by the name shown, or by the whole of another. */
+const CALLED_SO = 1.25;
+/** As many of the animals or plants a word names make a row to look at. */
+const ROW = 4;
+
+/**
+ * Whether a quick animals search can show what iNaturalist has so far (25.12.2026). [taxa] is all it found,
+ * in its order; [shown] has pictures, the rest is still coming and will stand below. So the animal that
+ * would come first must be there, and with it a row of the animals named, or all of them.
+ */
+export function enoughAnimals(input: OrderInput, taxa: readonly PictureHit[], shown: ReadonlySet<string>): boolean {
+  const language = namesLanguage(input);
+  const scored = taxa.map((hit) => ({ id: hit.id, score: animalScore(hit, input.typed, language) }));
+  const best = scored.reduce<{ id: string; score: number } | null>((first, one) => (first === null || one.score < first.score ? one : first), null);
+  if (best === null || best.score > NAMED || !shown.has(best.id)) return false;
+  const named = scored.filter((one) => one.score <= NAMED);
+  return named.filter((one) => shown.has(one.id)).length >= Math.min(ROW, named.length);
 }
 
 /** How a hit stands among those of its rank, lower first: its match, then a person after a thing. */
@@ -148,13 +166,64 @@ export function isPlantAbout(about: unknown): boolean {
   return typeof about === "string" && PLANT_ABOUT.test(about);
 }
 
+/** Whether the board leaves room for a plant: it wants nothing, anything, or nature. */
+function openToPlants(want: Want | null): boolean {
+  return want === null || want.kind === "general" || (want.kind === "scope" && want.scope === "animals");
+}
+
+const isPlant = (hit: PictureHit): boolean => hit.kind === "plant" || (hit.source === "wikidata" && hit.kind === "thing" && isPlantAbout(hit.subtitle));
+
+/**
+ * Whether what was typed names a plant first of all: the item chosen for it is one, or, with none chosen,
+ * Wikidata's first is. [heard]: Wikidata's search said so before its whole answer came.
+ */
+export function namesPlant(input: Pick<OrderInput, "scope" | "want">, hits: readonly PictureHit[], chosen: Chosen | null, heard = false): boolean {
+  if (input.scope !== "all" || !openToPlants(input.want ?? null)) return false;
+  if (chosen !== null) {
+    const keys = new Set(chosen.keys);
+    return hits.some((hit) => keys.has(entityKey(hit)) && isPlant(hit));
+  }
+  const first = hits.find((hit) => hit.source === "wikidata");
+  return first === undefined ? heard : isPlant(first);
+}
+
+/** Pictures of the plant itself an All search begins with. */
+export const PLANTS_FIRST = 6;
+
+/**
+ * The hits an All search for a plant begins with, by id (Coordinator and QA, 25.12.2026): "Tulip" showed one
+ * tulip, then manga, a game and films. The plant chosen, then others of its genus, then those called so
+ * ("Guelder-rose"), each species once; not a roseroot, nor one a name in another language brought. The rest
+ * of the search follows as before. Empty when the word names no plant.
+ */
+export function plantsFirst(input: OrderInput, hits: readonly PictureHit[], chosen: Chosen | null, heard = false): Set<string> {
+  if (!namesPlant(input, hits, chosen, heard)) return new Set();
+  const language = namesLanguage(input);
+  const keys = new Set(chosen?.keys ?? []);
+  const latinOf = (hit: PictureHit) => (hit.source === "inaturalist" ? hit.subtitle ?? hit.title : hit.title).toLowerCase();
+  const genera = new Set(hits.filter((hit) => keys.has(entityKey(hit)) && isPlant(hit)).map((hit) => latinOf(hit).split(" ")[0]));
+  const score = (hit: PictureHit) => (keys.has(entityKey(hit)) ? 0 : genera.has(latinOf(hit).split(" ")[0]) ? 1 : 2 + animalScore(hit, input.typed, language));
+  const taken = new Set<string>();
+  return new Set(
+    hits
+      .filter((hit) => isPlant(hit) && score(hit) <= 2 + CALLED_SO)
+      .map((hit, order) => ({ hit, order, score: score(hit) + (hit.source === "inaturalist" ? 0 : 0.1) }))
+      .sort((left, right) => left.score - right.score || left.order - right.order)
+      .filter(({ hit }) => {
+        const name = latinOf(hit);
+        return !taken.has(name) && taken.add(name);
+      })
+      .slice(0, PLANTS_FIRST)
+      .map(({ hit }) => hit.id),
+  );
+}
+
 /**
  * Whether a quick All search shows nothing yet (25.12.2026). "Rose" began with anime and games when both
  * iNaturalist and Wikidata were late, and what a person sees first stays on top; the whole answer begins
- * with roses. Only where Wikidata's search had already named a plant first, and the board wants no other kind.
+ * with roses. Only where the word is known to name a plant ([named]) and there is no row of them yet
+ * ([plants] to show), while iNaturalist can still bring some.
  */
-export function plantsStillComing(input: Pick<OrderInput, "scope" | "want">, late: readonly PictureSource[], plantNamed: boolean): boolean {
-  const want = input.want ?? null;
-  const open = want === null || want.kind === "general" || (want.kind === "scope" && want.scope === "animals");
-  return input.scope === "all" && open && plantNamed && late.includes("inaturalist") && late.includes("wikidata");
+export function plantsStillComing(late: readonly PictureSource[], named: boolean, plants: number): boolean {
+  return named && plants < ROW && late.includes("inaturalist");
 }
