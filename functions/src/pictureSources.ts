@@ -175,12 +175,23 @@ export const WEB_WHEN_FEWER_THAN = 6;
  * image search shows them (QA, 18.11.2026: "если не находило то шло в гугл картинки и брало от туда первые 5").
  */
 export const WEB_WHEN_EMPTY = 5;
+/**
+ * How many pictures one paid search asks for: up to ten cost one credit, eleven to a hundred cost two (by
+ * outside reviews; 25.12.2026). About seven in ten are big enough for a tile.
+ */
+export const WEB_ASKS_FOR = 10;
 export const WEB_DAILY_PER_USER = 30;
 /**
  * About fifty dollars of web searches; past it the web drops out for everyone until the month turns. The
  * owner may set another in `config/spendReserve.webSearchPerMonth` (`spendReserve.ts`, PX26).
  */
 export const WEB_MONTHLY_CEILING = 50_000;
+
+/** Whether a search wants the web's pictures at all, whoever pays: see `decideWeb`. */
+export function wantsWeb(input: { scope: PictureScope; forced: boolean; empty?: boolean; goodMatches: number }): boolean {
+  if (input.scope === "food") return false;
+  return input.forced || input.empty === true || (input.scope === "all" && input.goodMatches < WEB_WHEN_FEWER_THAN);
+}
 
 export type WebDecision = "ask" | "skip" | "dailyLimit" | "off";
 
@@ -201,9 +212,7 @@ export function decideWeb(input: {
   /** The month's reserve the owner chose; [WEB_MONTHLY_CEILING] when none. */
   monthlyCeiling?: number;
 }): WebDecision {
-  if (input.scope === "food") return "skip";
-  const wanted = input.forced || input.empty === true || (input.scope === "all" && input.goodMatches < WEB_WHEN_FEWER_THAN);
-  if (!wanted) return "skip";
+  if (!wantsWeb(input)) return "skip";
   if (!input.configured || input.offUntilMs > input.nowMs || input.usedThisMonth >= (input.monthlyCeiling ?? WEB_MONTHLY_CEILING)) return "off";
   if (input.usedToday >= WEB_DAILY_PER_USER) return "dailyLimit";
   return "ask";
