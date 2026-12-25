@@ -1,7 +1,7 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { collageArtOf } from "./collageArt";
-import { handlePictureWarm, PICTURE_WARM_JOBS, warmPictures as askSite, type PictureWarmWork } from "./pictureWarm";
+import { handlePictureWarm, linkPictures, PICTURE_WARM_JOBS, warmPictures as askSite, type PictureWarmWork } from "./pictureWarm";
 
 /**
  * A list's small copies asked of the site after its publication or Update (src/pictureWarm.ts). Written
@@ -32,5 +32,6 @@ export const pictureWarmWork: PictureWarmWork = {
     const data = list.data();
     return data ? collageArtOf(listId, data).collageUrl ?? null : null;
   },
+  linkPictures: (listId, revision, languages) => linkPictures(listId, revision, languages),
   warm: (addresses) => askSite(addresses),
 };
