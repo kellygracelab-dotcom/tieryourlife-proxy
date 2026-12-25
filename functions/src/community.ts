@@ -20,7 +20,7 @@ import type { Request, Response } from "express";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { awaitsApproval, feedApprovalOn, inFeeds, noteCommunityReview, waitsOnPublish } from "./feedApproval";
 import { doPublishAfter, queuePublishAfter, type PublishAfterJob } from "./publishAfter";
-import { queuePictureWarm, warmPathsOf } from "./pictureWarm";
+import { linkLanguagesOf, queuePictureWarm, warmPathsOf } from "./pictureWarm";
 import { requireAppCheck } from "./appCheck";
 import { realTakedownPictureTools, takeDownPictures } from "./webCdnPurge";
 import { publicMediaResponses, storageMediaUrl } from "./publicMedia";
@@ -1052,7 +1052,7 @@ export const lists = onRequest(
               isBanLength(asked) ? asked : null,
             );
           }
-          return await publish(response, identity, request.body, hasId ? id : null);
+          return await publish(response, identity, request.body, hasId ? id : null, undefined, linkLanguagesOf(request.header("X-TYL-Locale"), request.header("Accept-Language")));
         case "PATCH":
           return await refreshAuthor(response, identity);
         case "DELETE":
@@ -3472,6 +3472,7 @@ async function publish(
   body: unknown,
   existingId: string | null,
   byline: Byline = bylineOf(identity),
+  linkLanguages: string[] = linkLanguagesOf(undefined),
 ): Promise<void> {
   const db = getFirestore();
   const collection = db.collection(PUBLISHED);
@@ -4239,6 +4240,7 @@ async function publish(
     revision,
     cards: warmPathsOf(document.items.map((item) => item.imageUrl)).filter((path) => !cardsBefore.has(path)),
     previews: warmPathsOf(document.previewImages).filter((path) => !previewsBefore.has(path)),
+    linkLanguages,
   }));
   if (existingId) {
     // The board was edited for a month; the copies it no longer names are retired, not removed:
@@ -7160,6 +7162,8 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
       revision,
       cards: warmPathsOf(imagesOf(shown)).filter((path) => !cardsBefore.has(path)),
       previews: warmPathsOf(shown.previewImages ?? []).filter((path) => !previewsBefore.has(path)),
+      // Staff approve it: the author's language is not known here.
+      linkLanguages: linkLanguagesOf(undefined),
     }),
   ];
   const failed = (await Promise.allSettled(after)).find((one): one is PromiseRejectedResult => one.status === "rejected");

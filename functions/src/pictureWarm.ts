@@ -11,6 +11,10 @@
  * screens that want more. A cover and the game modes read the original, which the
  * site sends as it is: nothing to make.
  *
+ * And the picture a chat shows for the list's link (25.12.2026): its first drawing takes 2.4-4.9 s, and the
+ * first chat may not wait. In English, which a chat that names no language gets, and in the author's.
+ * Its address is the one the list's page gives (`og:image`), as the site alone knows its look.
+ *
  * A job per list and revision in `pictureWarmJobs`, done by the `warmPictures` trigger
  * (src/pictureWarmJobs.ts). Nothing waits for it and nothing fails with it: a copy not made now is made on
  * its first view, as before. No retries. The emulator never asks the real site.
@@ -24,9 +28,11 @@
 import { FieldValue, getFirestore, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { isDemoEmulator } from "./emulator";
 import { bucketPathOf } from "./publicMedia";
+import { langOf } from "./pushTokens";
 
 export const PICTURE_WARM_JOBS = "pictureWarmJobs";
-const SITE_IMG = "https://tieryourlife.com/img/";
+const SITE = "https://tieryourlife.com";
+const SITE_IMG = `${SITE}/img/`;
 /** A card's tile copy, and a collage cell's. */
 export const CARD_WIDTH = 200;
 export const PREVIEW_WIDTH = 400;
@@ -68,6 +74,17 @@ export interface PictureWarmJob {
   cards: string[];
   /** Bucket paths under `published/` of collage pictures. */
   previews: string[];
+  /** The languages to draw the link's picture in; none after a change that leaves it as it was. */
+  linkLanguages?: string[];
+}
+
+/**
+ * The languages a list's link is drawn in: English, and its author's where the publication's headers tell it,
+ * `X-TYL-Locale` from the clients or a browser's first `Accept-Language`.
+ */
+export function linkLanguagesOf(locale: string | undefined, accepted?: string): string[] {
+  const own = langOf(locale) ?? langOf(accepted?.split(",")[0]?.split(";")[0]?.trim());
+  return own === null || own.toLowerCase().split("-")[0] === "en" ? ["en"] : [own, "en"];
 }
 
 /** The `published/` bucket paths among [urls], each once, in order. */
@@ -141,6 +158,37 @@ export function warmAddresses(cards: readonly string[], previews: readonly strin
   ];
 }
 
+/** The link's picture as the list's page names it, on the site itself; null when it names none. */
+export function linkPictureIn(html: string): string | null {
+  const named = /<meta property="og:image" content="([^"]*)"/.exec(html)?.[1]?.replace(/&amp;/g, "&");
+  return named !== undefined && named.startsWith(`${SITE}/og/l/`) ? named : null;
+}
+
+/**
+ * The addresses of the list's link picture in [languages], each once. The page is asked by an address of
+ * [revision]'s own: the edge keeps a page two minutes, and the one from before an Update names the old
+ * picture. A page that does not answer leaves its picture to be drawn when it is first asked for.
+ */
+export async function linkPictures(
+  listId: string,
+  revision: number | string,
+  languages: readonly string[],
+  fetcher: typeof fetch = fetch,
+  waitMs: number = WARM_WAIT_MS,
+): Promise<string[]> {
+  const found = await Promise.all(languages.map(async (language) => {
+    const address = `${SITE}/l/${encodeURIComponent(listId)}?hl=${encodeURIComponent(language)}&warm=${encodeURIComponent(revision)}`;
+    try {
+      const page = await fetcher(address, { headers: { "User-Agent": WARM_USER_AGENT }, signal: AbortSignal.timeout(waitMs) });
+      const html = await page.text();
+      return page.ok ? linkPictureIn(html) : null;
+    } catch {
+      return null;
+    }
+  }));
+  return [...new Set(found.filter((one) => one !== null))];
+}
+
 export interface WarmOutcome {
   asked: number;
   ok: number;
@@ -182,6 +230,8 @@ export async function warmPictures(
 export interface PictureWarmWork {
   /** The list's `collageUrl` as a reader is told it now, or null (no collage, or the list is gone). */
   collageOf(listId: string): Promise<string | null>;
+  /** The addresses of the picture a chat shows for the list's link, in these languages. */
+  linkPictures(listId: string, revision: number | string, languages: readonly string[]): Promise<string[]>;
   warm(addresses: readonly string[]): Promise<WarmOutcome>;
 }
 
@@ -206,10 +256,15 @@ export async function handlePictureWarm(ref: DocumentReference, work: PictureWar
   const data = taken;
   const listId = typeof data.listId === "string" ? data.listId : null;
   const started = Date.now();
-  const collage = listId === null ? null : await work.collageOf(listId).catch(() => null);
-  const addresses = warmAddresses(strings(data.cards), strings(data.previews), collage);
+  const languages = strings(data.linkLanguages);
+  const [collage, links] = listId === null ? [null, []] : await Promise.all([
+    work.collageOf(listId).catch(() => null),
+    languages.length === 0 ? [] : work.linkPictures(listId, data.revision as number | string, languages).catch(() => []),
+  ]);
+  // The link first: its author may be sending it already.
+  const addresses = [...links, ...warmAddresses(strings(data.cards), strings(data.previews), collage)];
   const outcome = addresses.length > 0 ? await work.warm(addresses) : { asked: 0, ok: 0, failed: 0, failures: [] };
-  console.log(`Picture warm-up ${JSON.stringify({ listId, revision: data.revision ?? null, collage: collage !== null, ...outcome, ms: Date.now() - started })}`);
+  console.log(`Picture warm-up ${JSON.stringify({ listId, revision: data.revision ?? null, collage: collage !== null, links: links.length, ...outcome, ms: Date.now() - started })}`);
   await ref
     .update({ doneAt: Timestamp.fromMillis(nowMs + (Date.now() - started)), asked: outcome.asked, ok: outcome.ok, failed: outcome.failed })
     .catch(() => undefined);

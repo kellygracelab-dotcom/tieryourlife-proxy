@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { install, type Fakes } from "./fakeFirebase";
-import { handlePictureWarm, PICTURE_WARM_JOBS, pictureWarmJobId, queuePictureWarm, sweepWarmReceipts, WARM_AT_ONCE, WARM_MOST, WARM_RECEIPT_DAYS, WARM_USER_AGENT, warmAddresses, warmJobBetween, warmPathsOf, warmPictures, type PictureWarmWork, type WarmOutcome } from "../src/pictureWarm";
+import { handlePictureWarm, linkLanguagesOf, linkPictureIn, linkPictures, PICTURE_WARM_JOBS, pictureWarmJobId, queuePictureWarm, sweepWarmReceipts, WARM_AT_ONCE, WARM_MOST, WARM_RECEIPT_DAYS, WARM_USER_AGENT, warmAddresses, warmJobBetween, warmPathsOf, warmPictures, type PictureWarmWork, type WarmOutcome } from "../src/pictureWarm";
 
 const storage = (path: string) => `https://firebasestorage.googleapis.com/v0/b/tieryourlife.firebasestorage.app/o/${encodeURIComponent(path)}?alt=media`;
 const COLLAGE = "https://tieryourlife.com/img/collage/L.webp?v=123";
@@ -50,6 +50,22 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     await queuePictureWarm({ listId: "L", revision: 1, cards: ["published/L/p1"], previews: [] }, true);
   });
 
+  it("asks for the link's picture first, and for the rest when that fails", async () => {
+    const LINK = "https://tieryourlife.com/og/l/L.png?v=5.9";
+    for (const works of [true, false]) {
+      const { ref } = job({ listId: "L", revision: works ? 3 : 4, cards: [], previews: [], linkLanguages: ["uk", "en"] });
+      const warmed: string[][] = [];
+      const told: unknown[][] = [];
+      await logged(() => handlePictureWarm(ref, {
+        collageOf: async () => COLLAGE,
+        linkPictures: async (...asked) => { told.push(asked); if (!works) throw new Error("no"); return [LINK]; },
+        warm: async (addresses) => (warmed.push([...addresses]), { asked: 1, ok: 1, failed: 0, failures: [] }),
+      }));
+      assert.deepEqual(told, [["L", works ? 3 : 4, ["uk", "en"]]]);
+      assert.deepEqual(warmed, [[...(works ? [LINK] : []), COLLAGE, `${COLLAGE}&s=2`]]);
+    }
+  });
+
   it("asks a few at a time, every address, as the warm-up", async () => {
     let open = 0;
     let most = 0;
@@ -82,6 +98,35 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     const outcome = await warmPictures(["a", "b", "c"], fetcher, { atOnce: 1 });
     assert.deepEqual({ asked: outcome.asked, ok: outcome.ok, failed: outcome.failed }, { asked: 3, ok: 1, failed: 2 });
     assert.deepEqual(outcome.failures, ["TypeError a", "404 b"]);
+  });
+
+  it("draws the link's picture in the author's language and in English", () => {
+    assert.deepEqual(linkLanguagesOf("ru-UA"), ["ru-UA", "en"]);
+    assert.deepEqual(linkLanguagesOf(undefined, "pt-BR,pt;q=0.9,en;q=0.8"), ["pt-BR", "en"]);
+    assert.deepEqual(linkLanguagesOf("uk", "de"), ["uk", "en"], "the site's own language before the browser's");
+    assert.deepEqual(linkLanguagesOf("en-GB", "de"), ["en"]);
+    assert.deepEqual(linkLanguagesOf("&x=1", "*"), ["en"]);
+    assert.deepEqual(linkLanguagesOf(undefined), ["en"]);
+  });
+
+  it("takes the link's picture from the list's page, and only one of the site's", () => {
+    const page = (address: string) => `<head><meta property="og:title" content="x" /><meta property="og:image" content="${address}" /></head>`;
+    assert.equal(linkPictureIn(page("https://tieryourlife.com/og/l/L.png?v=5.9&amp;hl=ru")), "https://tieryourlife.com/og/l/L.png?v=5.9&hl=ru");
+    assert.equal(linkPictureIn(page("https://example.com/og/l/L.png")), null);
+    assert.equal(linkPictureIn("<head></head>"), null, "a hidden list's page names none");
+  });
+
+  it("asks each language's page past the edge's copy, and passes over one that fails", async () => {
+    const asked: string[] = [];
+    const answers = (async (url: string | URL | Request) => {
+      asked.push(String(url));
+      if (String(url).includes("hl=de")) throw new TypeError("fetch failed");
+      if (String(url).includes("hl=fr")) return new Response("", { status: 503 });
+      const own = String(url).includes("hl=uk") ? "&amp;hl=uk" : "";
+      return new Response(`<meta property="og:image" content="https://tieryourlife.com/og/l/L.png?v=5.9${own}" />`);
+    }) as typeof fetch;
+    assert.deepEqual(await linkPictures("L", 7, ["uk", "de", "fr", "xx", "en"], answers), ["https://tieryourlife.com/og/l/L.png?v=5.9&hl=uk", "https://tieryourlife.com/og/l/L.png?v=5.9"], "one the site does not speak is the English one");
+    assert.equal(asked[0], "https://tieryourlife.com/l/L?hl=uk&warm=7");
   });
 
   it("gives up on an address the site does not answer in time", async () => {
@@ -128,13 +173,14 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     const warmed: string[][] = [];
     const lines = await logged(() => handlePictureWarm(ref, {
       collageOf: async (listId) => (listId === "L" ? COLLAGE : null),
+      linkPictures: async () => assert.fail("no language, no page asked"),
       warm: async (addresses): Promise<WarmOutcome> => (warmed.push([...addresses]), { asked: 3, ok: 3, failed: 0, failures: [] }),
     }));
     assert.deepEqual(warmed, [[COLLAGE, `${COLLAGE}&s=2`, "https://tieryourlife.com/img/400/published/L/b?v=3", "https://tieryourlife.com/img/200/published/L/a?v=3", "https://tieryourlife.com/img/800/published/L/a?v=3", "https://tieryourlife.com/img/1200/published/L/a?v=3"]]);
     assert.equal(lines.length, 1);
     assert.deepEqual({ ...stored(), startedAt: undefined, doneAt: undefined }, { listId: "L", revision: 2, cards: ["published/L/a", 7], previews: ["published/L/b"], startedAt: undefined, doneAt: undefined, asked: 3, ok: 3, failed: 0 });
     assert.ok(stored()?.startedAt instanceof Timestamp && stored()?.doneAt instanceof Timestamp);
-    assert.match(lines[0], /^Picture warm-up \{"listId":"L","revision":2,"collage":true,"asked":3,"ok":3,"failed":0,"failures":\[\],"ms":\d+\}$/);
+    assert.match(lines[0], /^Picture warm-up \{"listId":"L","revision":2,"collage":true,"links":0,"asked":3,"ok":3,"failed":0,"failures":\[\],"ms":\d+\}$/);
   });
 
   it("goes on without the collage when it cannot be read, and asks nothing when there is nothing", async () => {
@@ -142,11 +188,12 @@ describe("warming a list's small copies (Web, Coordinator, 28.11.2026)", () => {
     let warmed = 0;
     const lines = await logged(() => handlePictureWarm(ref, {
       collageOf: async () => { throw new Error("firestore said no"); },
+      linkPictures: async () => [],
       warm: async () => (warmed++, { asked: 0, ok: 0, failed: 0, failures: [] }),
     }));
     assert.equal(warmed, 0);
     assert.equal(stored()?.asked, 0);
-    assert.match(lines[0], /"collage":false,"asked":0/);
+    assert.match(lines[0], /"collage":false,"links":0,"asked":0/);
   });
 });
 
@@ -191,6 +238,7 @@ describe("each revision warmed once (Codex audit PX22, 03.12.2026)", () => {
     return {
       asked,
       collageOf: async () => null,
+      linkPictures: async () => [],
       warm: async (addresses) => (asked.push([...addresses]), { asked: addresses.length, ok: addresses.length, failed: 0, failures: [] }),
     };
   }
