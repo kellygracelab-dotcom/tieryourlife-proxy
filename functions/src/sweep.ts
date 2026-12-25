@@ -2,6 +2,7 @@ import { getAuth, type Auth, type UserRecord } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { decideSweep, lastSeen } from "./guests";
+import { markedRun } from "./jobRuns";
 import { sweepExpiredBans } from "./banIdentities";
 import { countAccount, emptyAccounts, saveAccountCounts, sweepStats } from "./stats";
 import { importCrashlytics } from "./crashlytics";
@@ -39,33 +40,53 @@ export const sweepGuests = onSchedule(
     timeoutSeconds: 540,
     memory: "256MiB",
   },
-  async () => {
+  () => markedRun("sweepGuests", async (run) => {
     const nowMs = Date.now();
     // Kept bans that ran out, which nothing reads as a ban any more; a failure here does not hold up the guests.
     await sweepExpiredBans(nowMs)
       .then((removed) => console.log(`Ban sweep: removed ${removed} expired kept bans`))
-      .catch((error) => console.error("Ban sweep failed", error));
+      .catch((error) => {
+        console.error("Ban sweep failed", error);
+        run.trouble("bans", error);
+      });
     // Yesterday's statistics gates and searches past ninety days (`stats.ts`); a failure holds up nothing else.
     await sweepStats(nowMs)
       .then((swept) => console.log(`Statistics sweep: ${swept.gates} days of gates, ${swept.searchDays} days of searches removed`))
-      .catch((error) => console.error("Statistics sweep failed", error));
+      .catch((error) => {
+        console.error("Statistics sweep failed", error);
+        run.trouble("statistics", error);
+      });
     // Per-account daily counts past yesterday and searches nothing answered past ninety days (`dailyCounters.ts`).
     await sweepDailyCounters(nowMs)
       .then((days) => console.log(`Daily counters sweep: ${days} days removed`))
-      .catch((error) => console.error("Daily counters sweep failed", error));
+      .catch((error) => {
+        console.error("Daily counters sweep failed", error);
+        run.trouble("dailyCounters", error);
+      });
     await sweepSearchMisses(nowMs)
       .then((removed) => console.log(`Search misses sweep: ${removed} removed`))
-      .catch((error) => console.error("Search misses sweep failed", error));
+      .catch((error) => {
+        console.error("Search misses sweep failed", error);
+        run.trouble("searchMisses", error);
+      });
     // Phones not seen for ninety days, searches waited for past sixty, the owner's spent push counts (11.12.2026).
     await Promise.all([sweepStaleTokens(nowMs), sweepSearchWaits(nowMs), sweepPushPreviews(nowMs)])
       .then(([tokens, waits, previews]) => console.log(`Push sweep: ${tokens} phones, ${waits} search waits, ${previews} previews removed`))
-      .catch((error) => console.error("Push sweep failed", error));
+      .catch((error) => {
+        console.error("Push sweep failed", error);
+        run.trouble("pushes", error);
+      });
     // Picture warm-up jobs past their receipt days (`pictureWarm.ts`).
     await sweepWarmReceipts(nowMs)
       .then((removed) => console.log(`Picture warm-up sweep: ${removed} removed`))
-      .catch((error) => console.error("Picture warm-up sweep failed", error));
+      .catch((error) => {
+        console.error("Picture warm-up sweep failed", error);
+        run.trouble("pictureWarm", error);
+      });
     // Google's crash numbers from the Crashlytics export (`crashlytics.ts`); waits quietly until it exists.
-    console.log(`Crashlytics import: ${await importCrashlytics(nowMs)}`);
+    const crashes = await importCrashlytics(nowMs);
+    if (crashes === "failed") run.trouble("crashlytics");
+    console.log(`Crashlytics import: ${crashes}`);
     const auth = getAuth();
     const doomed: string[] = [];
     // Accounts by kind for the usage statistics, counted as the pages go by: numbers only, no uid kept.
@@ -83,7 +104,10 @@ export const sweepGuests = onSchedule(
       }
       pageToken = page.pageToken;
     } while (pageToken && doomed.length < MAX_PER_RUN);
-    await saveAccountCounts(accounts, !pageToken, nowMs).catch((error) => console.error("Account counts not saved", error));
+    await saveAccountCounts(accounts, !pageToken, nowMs).catch((error) => {
+      console.error("Account counts not saved", error);
+      run.trouble("accountCounts", error);
+    });
 
     if (doomed.length === 0) {
       console.log("Guest sweep: nothing abandoned");
@@ -98,13 +122,17 @@ export const sweepGuests = onSchedule(
     // Photographs a guest uploaded: no board of theirs can be kept, so no picture sweep reaches them (PX12).
     await forgetGuestUploads(deleted);
     // Their phones and the searches they waited for: an anonymous account cannot come back for them.
-    await Promise.all([forgetTokensOf(deleted), forgetWaitsOf(deleted)]).catch((error) => console.error("Guest pushes not forgotten", error));
+    await Promise.all([forgetTokensOf(deleted), forgetWaitsOf(deleted)]).catch((error) => {
+      console.error("Guest pushes not forgotten", error);
+      run.trouble("guestPushes", error);
+    });
 
     console.log(`Guest sweep: deleted ${deleted.length} of ${doomed.length} abandoned guests${kept > 0 ? `, ${kept} kept as they linked an account or came back since the listing` : ""}`);
     if (failures.length > 0) {
+      run.trouble("guests");
       console.warn(`Guest sweep: ${failures.length} could not be deleted and will be tried again tomorrow`);
     }
-  },
+  }),
 );
 
 /**

@@ -2,6 +2,7 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { markedRun } from "./jobRuns";
 import { decideSweep, picturesOfBoard, picturesOfStarted, type StoredPicture } from "./pictures";
 import { STARTED_PATH } from "./started";
 import { RETIRED_AT, retiredAtOf } from "./publishedPictures";
@@ -28,7 +29,7 @@ export const sweepPictures = onSchedule(
     timeoutSeconds: 540,
     memory: "512MiB",
   },
-  async () => {
+  () => markedRun("sweepPictures", async (run) => {
     const nowMs = Date.now();
     const db = getFirestore();
     const bucket = getStorage().bucket();
@@ -59,6 +60,7 @@ export const sweepPictures = onSchedule(
     const removeBoardless = (await db.doc(PICTURE_SWEEP_SWITCH).get().catch(() => null))?.get("boardlessAccounts") === true;
     const uploaders = await uploadOwners(bucket).catch((error) => {
       console.warn("Upload owners not listed", error);
+      run.trouble("uploadOwners", error);
       return [] as string[];
     });
     for (const uid of uploaders) {
@@ -83,12 +85,13 @@ export const sweepPictures = onSchedule(
     // Face photos removed with "Remove your photo" whose Undo window is over (`facePhoto.ts`).
     const removedFaces = await sweepRemovedPhotos(nowMs).catch((error) => {
       console.warn("Removed face photos not swept", error);
+      run.trouble("facePhotos", error);
       return 0;
     });
 
     console.log(`Picture sweep: ${totals.removed} unclaimed pictures removed, ${totals.retired} marked, ${totals.unretired} named again, ${totals.keptAtLimit} kept for accounts at the board limit, across ${accounts} accounts; ${removedFaces} removed face photos`);
     console.log(`Picture sweep without boards: ${JSON.stringify({ ...boardless, removing: removeBoardless, held: totals.held })}`);
-  },
+  }),
 );
 
 interface AccountSweep {

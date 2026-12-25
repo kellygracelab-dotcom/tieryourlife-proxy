@@ -139,6 +139,11 @@ describe("the proxy under the demo emulators", () => {
       // The counter: one number, for staff only.
       assert.equal((await call(author, "GET", "/lists/admin/counts")).status, 403);
       const counts = (await call(owner, "GET", "/lists/admin/counts")).body;
+      // The scheduled jobs' marks: the owner's alone, every job named before its first run.
+      assert.equal((await call(author, "GET", "/lists/admin/jobs")).status, 403);
+      const jobs = await call(owner, "GET", "/lists/admin/jobs");
+      assert.equal(jobs.status, 200);
+      assert.equal((jobs.body.jobs as unknown[]).length, 7);
       assert.equal(counts.role, "owner");
       assert.equal(counts.total, ["reports", "proposals", "awaitingApproval", "updatesAwaiting", "subjectReports"].reduce((sum, key) => sum + Number(counts[key]), 0));
 
