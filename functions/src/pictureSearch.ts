@@ -39,6 +39,7 @@ import {
   inaturalistHits,
   inaturalistObservationPhotos,
   inaturalistPhotos,
+  inaturalistTaxa,
   inaturalistWithoutPhoto,
   mergeHits,
   appendNew,
@@ -78,7 +79,7 @@ import { noteDenied, noteSourceDenied } from "./pictureAlarms";
 import { commonsPictureOf } from "./pictureAttribution";
 import { catalogueKeys, chooseEntity, entityFacts, entityKey, isAnimal, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
 import { chargeSearch, retryAfterSeconds, type SearchCharge } from "./pictureSearchLimit";
-import { isPlantAbout, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "./pictureOrder";
+import { enoughAnimals, isPlantAbout, namesPlant, plantsFirst, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "./pictureOrder";
 import { dayKey } from "./quota";
 import { newTrace, noteCache, noteLate, noteResting, timed, timedSource, traced, traceFields } from "./searchTiming";
 import { fold } from "./search";
@@ -123,7 +124,7 @@ const CACHE_FRESH_MS = 3 * 24 * 60 * 60 * 1000;
  * Raised whenever an answer holds something different, so answers kept from before are not served.
  * Raising it also drops three days of answers at once and sends every search back to the catalogues.
  */
-const CACHE_SHAPE = 28;
+const CACHE_SHAPE = 29;
 const WEB_USAGE = "pictureWeb";
 const WEB_SWITCH = "config/pictureWeb";
 /** Out of credits, or refused: the web is left alone this long before it is tried again. */
@@ -338,8 +339,15 @@ interface SearchInput {
   uid: string;
   /** Never asks the web: the house fill takes only pictures it may copy, and a second attempt's searches are the first one's. */
   noWeb?: boolean;
-  /** What a catalogue said on its way, told to a search that did not wait for its answer: Wikidata's first match is a plant. */
-  heard?: { plant?: boolean };
+  /** What a catalogue said on its way, told to a search that did not wait for its answer. */
+  heard?: Heard;
+}
+
+interface Heard {
+  /** Wikidata's first match is a plant. */
+  plant?: boolean;
+  /** What iNaturalist has pictures of so far, and all it found, in its order. */
+  halfway?: { hits: PictureHit[]; taxa: PictureHit[] };
 }
 
 /**
@@ -559,13 +567,13 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   noteCache(catalogues ? "answer" : known.size > 0 ? `parts ${known.size}` : "miss");
   if (input.quick) {
     const late: PictureSource[] = [];
-    const heardOf: { plant?: boolean } = {};
-    const quick = await askCatalogues({ ...input, heard: heardOf }, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts });
+    const heardOf: Heard & Shown = {};
+    const quick = await askCatalogues({ ...input, heard: heardOf }, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts, shown: heardOf });
     if (quick && "limited" in quick) return quick;
     const rest = hasSlowSources(input.scope) || webLater || late.length > 0;
     const lateOnes = late.length > 0 ? { late } : {};
     // What was heard is kept for the whole search, which comes next.
-    if (quick && (lateWithoutItsOwn(input.scope, late) || plantsStillComing(input, late, heardOf.plant === true))) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
+    if (quick && ((lateWithoutItsOwn(input.scope, late) && heardOf.half !== true) || plantsStillComing(late, heardOf.namesPlant === true, heardOf.plants ?? 0))) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
     return quick ? { ...quick, rest, ...lateOnes } : rest ? { items: [], hasMore: false, notices: [], rest, ...lateOnes } : null;
   }
 
@@ -586,6 +594,13 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   // Through JSON: Firestore refuses a field left undefined, such as a web picture's missing subtitle.
   if (catalogues.busy === undefined) await db.collection(CACHE).doc(key(true)).set({ ...JSON.parse(JSON.stringify(withWeb)), at: Timestamp.now() }).catch(() => undefined);
   return catalogues.busy === undefined ? withWeb : { ...withWeb, busy: catalogues.busy, retryAt: catalogues.retryAt };
+}
+
+/** What a quick search is about to show: iNaturalist's answer so far, and how many plants where the word names one. */
+interface Shown {
+  half?: boolean;
+  namesPlant?: boolean;
+  plants?: number;
 }
 
 /** A catalogue's answer as kept among a quick search's parts, with when it was heard. */
@@ -613,7 +628,7 @@ async function askCatalogues(
   known: Map<PictureSource, KnownAnswer>,
   metered: boolean,
   keep: { parts?: string; answer?: string },
-  options: { deadlineMs?: number; late?: PictureSource[]; share?: string } = {},
+  options: { deadlineMs?: number; late?: PictureSource[]; share?: string; shown?: Shown } = {},
 ): Promise<PicturesAnswer | SearchLimited | null> {
   const resting = await timed("store", () => restingUntil());
   const now = Date.now();
@@ -626,7 +641,10 @@ async function askCatalogues(
   const answers = new Map<PictureSource, KnownAnswer>(known);
   const asked = await Promise.all(asking.map(async (source) => [source, await timedSource(source, () => askInTime(source, input, options))] as const));
   for (const [source, answer] of asked) if (answer) answers.set(source, { ...answer, atMs: Date.now() });
-  const found = sources.map((source) => answers.get(source) ?? null);
+  // iNaturalist late with the last pictures: what it has already is shown, and never kept as its answer.
+  const halfway = options.late?.includes("inaturalist") ? input.heard?.halfway : undefined;
+  const half = halfway && halfway.hits.length > 0 && (input.scope !== "animals" || enoughAnimals(input, halfway.taxa, new Set(halfway.hits.map((hit) => hit.id)))) ? { hits: halfway.hits, hasMore: false } : null;
+  const found = sources.map((source): SourceAnswer | null => answers.get(source) ?? (source === "inaturalist" ? half : null));
   // A catalogue that refused now, or rests after an earlier refusal, is busy: its gap is said, not hidden.
   const gap = busyGap(sources, new Set(answers.keys()), await restingUntil(), Date.now());
   if (found.every((answer) => answer === null)) return gap.busy ? { items: [], hasMore: false, notices: [], ...gap } : null;
@@ -639,8 +657,11 @@ async function askCatalogues(
   const fast = hits.filter((_, at) => quick.has(sources[at]!));
   // With the All filter, a games board's section says nothing about a borscht (25.11.2026).
   const ordered = { ...input, want: sectionWant(input, hits.flat()) };
-  const all = mergeHits(input.typed, hits, input.scope, rankFor(ordered, chosen), scoreFor(ordered, chosen));
-  const items = exactBooksFirst(fast.length < hits.length ? appendNew(mergeHits(input.typed, fast, input.scope, rankFor(ordered, chosen), scoreFor(ordered, chosen)), all) : all, input.typed, input.scope);
+  const named = namesPlant(ordered, hits.flat(), chosen, input.heard?.plant);
+  const plants = plantsFirst(ordered, hits.flat(), chosen, input.heard?.plant);
+  if (options.shown) Object.assign(options.shown, { half: half !== null, namesPlant: named, plants: plants.size });
+  const all = mergeHits(input.typed, hits, input.scope, rankFor(ordered, chosen, plants), scoreFor(ordered, chosen));
+  const items = exactBooksFirst(fast.length < hits.length ? appendNew(mergeHits(input.typed, fast, input.scope, rankFor(ordered, chosen, plants), scoreFor(ordered, chosen)), all) : all, input.typed, input.scope);
   const merged: PicturesAnswer = { items, hasMore: found.some((answer) => answer?.hasMore === true), notices: [], ...gap, ...(chosen ? { chosen } : {}) };
   const cache = getFirestore().collection(CACHE);
   // Kept even when nothing answered: the whole search that follows is the same search, not counted again.
@@ -676,21 +697,23 @@ async function knownParts(id: string): Promise<{ known: Map<PictureSource, Known
 }
 
 /** What each catalogue is still answering, by search: the whole search takes a quick one's late answer. */
-const answering = new Map<string, Promise<SourceAnswer | null>>();
+const answering = new Map<string, { answer: Promise<SourceAnswer | null>; heard: Heard }>();
 
 /** [source]'s answer to [input], shared on this instance under [share] while it is coming and [SHARED_FOR_MS] after. */
-function askShared(share: string, source: PictureSource, input: SearchInput): Promise<SourceAnswer | null> {
+function askShared(share: string, source: PictureSource, input: SearchInput): { answer: Promise<SourceAnswer | null>; heard: Heard } {
   const id = `${share}|${source}`;
   const held = answering.get(id);
   if (held) return held;
-  const asked = askSource(source, input).catch(() => null);
-  answering.set(id, asked);
+  const heard: Heard = {};
+  const asked = askSource(source, { ...input, heard }).catch(() => null);
+  const coming = { answer: asked, heard };
+  answering.set(id, coming);
   // A failure is not shared: asked again, the catalogue may answer.
   const forget = () => {
-    if (answering.get(id) === asked) answering.delete(id);
+    if (answering.get(id) === coming) answering.delete(id);
   };
   void asked.then((answer) => (answer === null ? forget() : setTimeout(forget, SHARED_FOR_MS).unref()));
-  return asked;
+  return coming;
 }
 
 /**
@@ -699,7 +722,8 @@ function askShared(share: string, source: PictureSource, input: SearchInput): Pr
  */
 async function askInTime(source: PictureSource, input: SearchInput, options: { deadlineMs?: number; late?: PictureSource[]; share?: string }): Promise<SourceAnswer | null> {
   const earlier = options.share !== undefined && answering.has(`${options.share}|${source}`);
-  const asked = options.share ? askShared(options.share, source, input) : askSource(source, input);
+  const shared = options.share ? askShared(options.share, source, input) : null;
+  const asked = shared ? shared.answer : askSource(source, input);
   if (options.deadlineMs === undefined) {
     // The quick search's request failed, mostly by its timeout, which ran from the quick search's start:
     // the whole search asks once more with a timeout of its own, unless the catalogue now rests (26.11.2026).
@@ -715,6 +739,8 @@ async function askInTime(source: PictureSource, input: SearchInput, options: { d
   clearTimeout(timer);
   if (first !== "late") return first;
   options.late?.push(source);
+  // Another search for the same words may have begun the asking: what was heard on the way is for both.
+  if (input.heard && shared) Object.assign(input.heard, shared.heard);
   noteLate(source);
   return null;
 }
@@ -977,9 +1003,14 @@ async function askInaturalist(input: SearchInput): Promise<SourceAnswer> {
   const found = await getJson(`https://api.inaturalist.org/v1/taxa/autocomplete?${params}`);
   // Most default photos are licensed non-commercially or not at all: such a taxon's other photos are looked through.
   const without = inaturalistWithoutPhoto(found);
+  const soFar = (photos: Map<number, unknown[]>) => {
+    if (input.heard) input.heard.halfway = { hits: inaturalistHits(found, photos), taxa: inaturalistTaxa(found) };
+  };
+  soFar(new Map());
   const others = without.length === 0
     ? new Map<number, unknown[]>()
     : await getJson(`https://api.inaturalist.org/v1/taxa/${without.join(",")}`).then(inaturalistPhotos, unlessRefused(() => new Map<number, unknown[]>()));
+  soFar(others);
   // The cat, the brown bear, the bald eagle: the best-known animals often have no open photo among their own,
   // but thousands of openly licensed observations. Only a taxon still without one is asked for those.
   const still = without.filter((id) => !inaturalistHasOpenPhoto(others.get(id) ?? []));

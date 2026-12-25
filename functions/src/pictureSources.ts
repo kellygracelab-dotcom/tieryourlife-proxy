@@ -653,6 +653,31 @@ export function inaturalistPhotos(body: unknown): Map<number, unknown[]> {
   return photos;
 }
 
+/** Every taxon iNaturalist found, by its names, in its order: some have no picture yet, and some never will. */
+export function inaturalistTaxa(body: unknown): PictureHit[] {
+  return rows((body as Json | null)?.results).flatMap((row) => taxonOf(row) ?? []);
+}
+
+/** A taxon by its names, before a picture of it is known; null when it is not one to show. */
+function taxonOf(row: Json): PictureHit | null {
+  const latin = text(row.name);
+  if (!latin || typeof row.id !== "number" || row.is_active === false) return null;
+  const common = text(row.preferred_common_name);
+  const title = common ? common.charAt(0).toLocaleUpperCase() + common.slice(1) : latin;
+  const alias = text(row.matched_term);
+  return {
+    id: `inaturalist:${row.id}`,
+    title,
+    subtitle: common ? latin : null,
+    imageUrl: "",
+    thumbUrl: null,
+    source: "inaturalist",
+    // Plants come along in "all" since 18.11.2026: a rose in a list of flowers.
+    kind: row.iconic_taxon_name === "Plantae" ? "plant" : "animal",
+    ...(alias && alias !== title ? { alias } : {}),
+  };
+}
+
 /**
  * iNaturalist's animals: the common name in the reader's language over the Latin one,
  * which then stands under it. The default photo when its license is open, else the
@@ -660,25 +685,16 @@ export function inaturalistPhotos(body: unknown): Map<number, unknown[]> {
  */
 export function inaturalistHits(body: unknown, others: Map<number, unknown[]> = new Map()): PictureHit[] {
   return rows((body as Json | null)?.results).flatMap((row): PictureHit[] => {
-    const latin = text(row.name);
-    if (!latin || typeof row.id !== "number" || row.is_active === false) return [];
-    const photo = [row.default_photo, ...(others.get(row.id) ?? [])].map(inaturalistPhoto).find((one) => one !== null);
+    const taxon = taxonOf(row);
+    if (taxon === null) return [];
+    const photo = [row.default_photo, ...(others.get(row.id as number) ?? [])].map(inaturalistPhoto).find((one) => one !== null);
     if (!photo) return [];
-    const common = text(row.preferred_common_name);
-    const title = common ? common.charAt(0).toLocaleUpperCase() + common.slice(1) : latin;
-    const alias = text(row.matched_term);
     return [{
-      id: `inaturalist:${row.id}`,
-      title,
-      subtitle: common ? latin : null,
+      ...taxon,
       imageUrl: photo.medium.replace(/\/medium\.(\w+)$/, "/large.$1"),
       thumbUrl: photo.medium,
-      source: "inaturalist",
-      // Plants come along in "all" since 18.11.2026: a rose in a list of flowers.
-      kind: row.iconic_taxon_name === "Plantae" ? "plant" : "animal",
       ...(photo.credit ? { credit: photo.credit } : {}),
       attribution: inaturalistAttribution(photo),
-      ...(alias && alias !== title ? { alias } : {}),
     }];
   });
 }
