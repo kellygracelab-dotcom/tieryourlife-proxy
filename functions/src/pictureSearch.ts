@@ -76,7 +76,7 @@ import { noteDenied, noteSourceDenied } from "./pictureAlarms";
 import { commonsPictureOf } from "./pictureAttribution";
 import { catalogueKeys, chooseEntity, entityFacts, entityKey, isAnimal, isFoodEntity, kindOfFacts, singerInstead, wikipediaItems, withChosen, type Chosen, type Found } from "./pictureEntity";
 import { chargeSearch, retryAfterSeconds, type SearchCharge } from "./pictureSearchLimit";
-import { rankFor, scoreFor, sectionWant } from "./pictureOrder";
+import { isPlantAbout, plantsStillComing, rankFor, scoreFor, sectionWant, withoutStrays } from "./pictureOrder";
 import { dayKey } from "./quota";
 import { newTrace, noteCache, noteLate, noteResting, timed, timedSource, traced, traceFields } from "./searchTiming";
 import { fold } from "./search";
@@ -121,7 +121,7 @@ const CACHE_FRESH_MS = 3 * 24 * 60 * 60 * 1000;
  * Raised whenever an answer holds something different, so answers kept from before are not served.
  * Raising it also drops three days of answers at once and sends every search back to the catalogues.
  */
-const CACHE_SHAPE = 27;
+const CACHE_SHAPE = 28;
 const WEB_USAGE = "pictureWeb";
 const WEB_SWITCH = "config/pictureWeb";
 /** Out of credits, or refused: the web is left alone this long before it is tried again. */
@@ -336,6 +336,8 @@ interface SearchInput {
   uid: string;
   /** Never asks the web: the house fill takes only pictures it may copy, and a second attempt's searches are the first one's. */
   noWeb?: boolean;
+  /** What a catalogue said on its way, told to a search that did not wait for its answer: Wikidata's first match is a plant. */
+  heard?: { plant?: boolean };
 }
 
 /**
@@ -392,7 +394,9 @@ async function search(input: SearchInput, metered: boolean): Promise<PicturesAns
   const typed = answer.searchedAs?.text ?? input.typed;
   const retried = answer.searchedAs !== undefined;
   const { chosen, late: _late, ...sent } = answer;
-  return { ...sent, items: withChosen(judgeHits(answer.items, typed, input.scope, input.want ?? null, retried, input.page === 1), chosen, retried) };
+  // Only now: a ship called "Kingfisher" told above that the name was found, and nothing else was looked for.
+  const shown = input.scope === "animals" ? withoutStrays(answer.items, input.page) : answer.items;
+  return { ...sent, items: withChosen(judgeHits(shown, typed, input.scope, input.want ?? null, retried, input.page === 1), chosen, retried) };
 }
 
 /** Whether [hit] is called [typed], by its title or its other name. */
@@ -553,12 +557,13 @@ async function searchAsTyped(input: SearchInput, metered: boolean): Promise<Pict
   noteCache(catalogues ? "answer" : known.size > 0 ? `parts ${known.size}` : "miss");
   if (input.quick) {
     const late: PictureSource[] = [];
-    const quick = await askCatalogues(input, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts });
+    const heardOf: { plant?: boolean } = {};
+    const quick = await askCatalogues({ ...input, heard: heardOf }, quickSourcesFor(input.scope), known, metered && !heard, { parts: quickParts }, { deadlineMs: QUICK_DEADLINE_MS, late, share: quickParts });
     if (quick && "limited" in quick) return quick;
     const rest = hasSlowSources(input.scope) || webLater || late.length > 0;
     const lateOnes = late.length > 0 ? { late } : {};
     // What was heard is kept for the whole search, which comes next.
-    if (quick && lateWithoutItsOwn(input.scope, late)) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
+    if (quick && (lateWithoutItsOwn(input.scope, late) || plantsStillComing(input, late, heardOf.plant === true))) return { items: [], hasMore: false, notices: [], rest, ...lateOnes };
     return quick ? { ...quick, rest, ...lateOnes } : rest ? { items: [], hasMore: false, notices: [], rest, ...lateOnes } : null;
   }
 
@@ -1050,7 +1055,10 @@ async function askWikidata(input: SearchInput): Promise<SourceAnswer> {
   // TMDB lists first (20.11.2026).
   const entityStep = input.page === 1;
   const [found, read] = await Promise.all([
-    wikimediaJson(`https://www.wikidata.org/w/api.php?${search}`, "search") as Promise<{ search?: { id?: unknown; match?: { text?: unknown } }[]; "search-continue"?: number }>,
+    (wikimediaJson(`https://www.wikidata.org/w/api.php?${search}`, "search") as Promise<{ search?: { id?: unknown; description?: unknown; match?: { text?: unknown } }[]; "search-continue"?: number }>).then((body) => {
+      if (input.heard && isPlantAbout(body.search?.[0]?.description)) input.heard.plant = true;
+      return body;
+    }),
     // Food uses names and aliases: a Wikipedia article that only mentions the query can be an unrelated dish.
     entityStep && input.scope !== "food" ? askWikipedia(input) : Promise.resolve([]),
   ]);
