@@ -382,27 +382,93 @@ export interface CopyRescue {
   findById(source: string, id: string, url: string): Promise<string | null | undefined>;
 }
 
+/**
+ * The owner's switch for deleting copies in the daily upkeep: `{removeCopies: true}`. Without the
+ * document, or when it cannot be read, nothing is deleted and what was due is counted as held.
+ */
+export const PICTURE_UPKEEP = "config/pictureUpkeep";
+
+async function mayRemoveCopies(): Promise<boolean> {
+  const doc = await getFirestore().doc(PICTURE_UPKEEP).get().catch(() => null);
+  return doc?.get("removeCopies") === true;
+}
+
+/** Files one page of the listing holds in memory. */
+const FILES_PER_PAGE = 1000;
+/** What the upkeep reads of a stored file; asking only for this keeps a page small. */
+const FILE_FIELDS = "nextPageToken,items(name,generation,metageneration,md5Hash,timeCreated,metadata)";
+
+interface ListedFile {
+  name: string;
+  generation?: string;
+  metageneration?: string;
+  md5Hash?: string;
+  timeCreated?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** What the daily upkeep needs to know of the stored copies, and no more. */
+export interface CopyScan {
+  files: number;
+  /** The byte tag of each copy that has one. */
+  versions: Map<string, string>;
+  /** Copies due to be fetched again, at most `maxDue`, with what saving over them needs. */
+  due: { file: ListedFile; meta: CopyMeta; due: "refresh" | "refresh-or-rescue" }[];
+  /** Boards' shared copies old enough to go if no board shows them. */
+  sharedOld: string[];
+  retired: { name: string; retiredAt: number }[];
+}
+
+/**
+ * Every file of `published/`, a page at a time, keeping only what the upkeep uses. Held whole, the
+ * list took about 7 KB a file: with 64 000 files the daily run went over its 512 MiB every day from
+ * 30.11 to 25.12.2026 and ended before its work.
+ */
+export async function scanCopies(
+  bucket: { getFiles(query: Record<string, unknown>): Promise<unknown[]> }, nowMs: number, maxDue: number = MAX_REFRESHES_PER_RUN,
+): Promise<CopyScan> {
+  const scan: CopyScan = { files: 0, versions: new Map(), due: [], sharedOld: [], retired: [] };
+  let pageToken: string | undefined;
+  do {
+    // With `fields` the library answers the files as plain objects, not as File.
+    const answer = await bucket.getFiles({ prefix: "published/", autoPaginate: false, maxResults: FILES_PER_PAGE, fields: FILE_FIELDS, ...(pageToken ? { pageToken } : {}) });
+    for (const file of answer[0] as ListedFile[]) {
+      scan.files++;
+      const tag = file.metadata?.collageBytes;
+      if (isByteDigest(tag)) scan.versions.set(file.name, tag);
+      const meta = readCopyMeta(file.metadata, file.timeCreated);
+      const due = copyAgeDue(meta, nowMs);
+      if (due !== "keep" && scan.due.length < maxDue) scan.due.push({ file, meta, due });
+      if (file.name.startsWith(SHARED_COPIES) && nowMs - (meta.copiedAt ?? nowMs) > SHARED_UNSHOWN_MS) scan.sharedOld.push(file.name);
+      const retiredAt = retiredAtOf(file.metadata);
+      if (retiredAt !== null) scan.retired.push({ name: file.name, retiredAt });
+    }
+    const next = (answer[1] as { pageToken?: unknown } | null | undefined)?.pageToken;
+    pageToken = typeof next === "string" && next !== "" ? next : undefined;
+  } while (pageToken !== undefined);
+  return scan;
+}
+
 /** Alarm lines one run writes one by one; the rest are counted in one more line. */
 const MAX_ALARMS_PER_RUN = 20;
 
 /**
  * The daily upkeep, stopping at [untilMs]: copies still to make, copies due
  * to be fetched again, copies past their time found again or kept with an
- * alarm, and copies nothing shows any more (shared ones after a week) removed.
+ * alarm, and copies nothing shows any more (shared ones after a week) removed,
+ * while the owner's switch allows it (`PICTURE_UPKEEP`); until then counted in
+ * `removalHeld`.
  */
 export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: CopyRescue): Promise<Record<string, number>> {
   const bucket = getStorage().bucket();
   const switches = await copySwitches();
   const tools = catalogueCopyTools(realOutsideTools("catalogue-upkeep"));
-  const summary = { copied: 0, docsCopied: 0, boardsCopied: 0, refreshed: 0, refreshedCollages: 0, refreshFailed: 0, foundAgain: 0, docsFoundAgain: 0, keptPastLimit: 0, dropped: 0, sharedRemoved: 0, retiredRemoved: 0, retiredKept: 0 };
+  const summary = { copied: 0, docsCopied: 0, boardsCopied: 0, refreshed: 0, refreshedCollages: 0, refreshFailed: 0, foundAgain: 0, docsFoundAgain: 0, keptPastLimit: 0, dropped: 0, sharedRemoved: 0, retiredRemoved: 0, retiredKept: 0, removalHeld: 0, files: 0 };
 
   const docs = await picturedDocs();
-  const [files] = await bucket.getFiles({ prefix: "published/" });
-  const versions = new Map<string, string>();
-  for (const file of files) {
-    const tag = file.metadata.metadata?.collageBytes;
-    if (isByteDigest(tag)) versions.set(file.name, tag);
-  }
+  const { files, versions, due: dueCopies, sharedOld, retired } = await scanCopies(bucket, nowMs);
+  summary.files = files;
+  const mayRemove = await mayRemoveCopies();
   // Repair an interrupted run before other catalogue work can consume today's time window.
   summary.refreshedCollages = await syncRefreshedCollages(docs, versions, untilMs);
   for (const doc of docs) {
@@ -425,11 +491,10 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
   // Copies whose catalogue limits how long they are kept: fetched again, and past the limit found again or kept.
   const late: { path: string; meta: CopyMeta; error: string }[] = [];
   const changedVersions = new Map<string, string>();
-  for (const file of files) {
-    if (Date.now() > untilMs || summary.refreshed + summary.refreshFailed >= MAX_REFRESHES_PER_RUN) break;
-    const meta = readCopyMeta(file.metadata.metadata as Record<string, unknown> | undefined, file.metadata.timeCreated as string | undefined);
-    const due = copyAgeDue(meta, nowMs);
-    if (due === "keep") continue;
+  for (const { file: listed, meta, due } of dueCopies) {
+    if (Date.now() > untilMs) break;
+    const file = bucket.file(listed.name);
+    file.metadata = listed as typeof file.metadata;
     const from = copySourceOf(meta.originalUrl!);
     const fetched = from === null ? { error: "NOT_ALLOWED" } : await tools.fetch(meta.originalUrl!, AbortSignal.timeout(20_000)).catch(() => ({ error: "UNREACHABLE" }));
     if (!("error" in fetched)) {
@@ -474,37 +539,45 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     writeAlarm({ source: [...unwritten].join(","), path: "", docs: [], reason: `${alarms - MAX_ALARMS_PER_RUN} more copies kept past their limit in this run` });
   }
   if (Date.now() > untilMs) return summary;
-  const still = shownPaths(await Promise.all(docs.map((doc) => doc.ref.get())));
+  // Read again a few at a time: only their paths are kept.
+  const still = new Set<string>();
+  for (let at = 0; at < docs.length; at += 50) {
+    for (const path of shownPaths(await Promise.all(docs.slice(at, at + 50).map((doc) => doc.ref.get())))) still.add(path);
+  }
   // Copies past their limit nothing shows now, and shared copies that no board has shown for a week.
-  const sharedUnshown = files.filter((file) => file.name.startsWith(SHARED_COPIES) && !still.has(file.name) &&
-    nowMs - (readCopyMeta(file.metadata.metadata as Record<string, unknown> | undefined, file.metadata.timeCreated as string | undefined).copiedAt ?? nowMs) > SHARED_UNSHOWN_MS);
+  const sharedUnshown = sharedOld.filter((name) => !still.has(name));
   // A copy only an Update waiting for staff shows is kept for it (src/updateReview.ts).
   const waitingNamed = new Set<string>();
   if (gone.size > 0) for (const doc of (await getFirestore().collection("pendingUpdates").get()).docs) namedPaths(doc.data(), waitingNamed);
   for (const path of gone) {
     if (still.has(path) || waitingNamed.has(path)) continue;
+    if (!mayRemove) {
+      summary.removalHeld++;
+      continue;
+    }
     await bucket.file(path).delete().catch(() => undefined);
     summary.dropped++;
   }
-  for (const file of sharedUnshown) {
-    if (gone.has(file.name)) continue;
-    await file.delete().then(() => summary.sharedRemoved++, () => undefined);
+  for (const name of sharedUnshown) {
+    if (gone.has(name)) continue;
+    if (!mayRemove) {
+      summary.removalHeld++;
+      continue;
+    }
+    await bucket.file(name).delete().then(() => summary.sharedRemoved++, () => undefined);
   }
   if (Date.now() > untilMs) return summary;
   // Copies a republished list or ranking stopped naming: removed after a month, and only once no list,
   // ranking, board or Continue entry names them, read afresh just before (20.11.2026).
-  const retired = files.flatMap((file) => {
-    const at = retiredAtOf(file.metadata.metadata as Record<string, unknown> | undefined);
-    return at === null ? [] : [{ name: file.name, retiredAt: at }];
-  });
   if (retired.length > 0) {
     // Updates waiting for staff name their copies too (src/updateReview.ts).
     const [fresh, started, waiting] = await Promise.all([picturedDocs(), getFirestore().collectionGroup("started").get(), getFirestore().collection("pendingUpdates").get()]);
     const named = new Set<string>();
     for (const doc of [...fresh, ...started.docs, ...waiting.docs]) namedPaths(doc.data(), named);
     const remove = retiredToRemove(retired, named, nowMs);
-    summary.retiredKept = retired.length - remove.length;
-    for (const path of remove) {
+    summary.retiredKept = retired.length - (mayRemove ? remove.length : 0);
+    if (!mayRemove) summary.removalHeld += remove.length;
+    else for (const path of remove) {
       if (Date.now() > untilMs) break;
       await bucket.file(path).delete().then(() => summary.retiredRemoved++, () => undefined);
     }
