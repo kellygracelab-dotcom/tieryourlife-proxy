@@ -503,6 +503,12 @@ export function pictureNameOf(nameInFolder: string): string {
   return nameInFolder.slice(nameInFolder.lastIndexOf("/") + 1);
 }
 
+/** The picture a stored file belongs to: itself, or for the site's smaller copy (`published/{folder}/w200/{name}`) the picture beside its folder. */
+export function pictureFileOf(path: string): string {
+  const folder = /^published\/[^/]+\//.exec(path)?.[0];
+  return folder === undefined ? path : folder + pictureNameOf(path.slice(folder.length));
+}
+
 /**
  * The copies of [originalListId]'s pictures in each of [copyListIds], deleted; the paths of those deleted.
  * One whose deletion fails is kept in `pictureDeletions` and tried again (src/pictureDeletions.ts, B04).
@@ -597,9 +603,12 @@ export function retiredAtOf(custom: Record<string, unknown> | undefined | null):
   return Number.isFinite(at) && at > 0 ? at : null;
 }
 
-/** The retired files to remove now: retired at least [RETIRED_KEEP_MS] ago, and named by nothing in [named]. */
+/**
+ * The retired files to remove now: retired at least [RETIRED_KEEP_MS] ago, and named by nothing in [named].
+ * Documents name only the picture itself: a smaller copy stays while its picture is named (25.12.2026).
+ */
 export function retiredToRemove(files: readonly { name: string; retiredAt: number | null }[], named: ReadonlySet<string>, nowMs: number): string[] {
-  return files.filter((file) => file.retiredAt !== null && nowMs - file.retiredAt >= RETIRED_KEEP_MS && !named.has(file.name)).map((file) => file.name);
+  return files.filter((file) => file.retiredAt !== null && nowMs - file.retiredAt >= RETIRED_KEEP_MS && !named.has(file.name) && !named.has(pictureFileOf(file.name))).map((file) => file.name);
 }
 
 /** Every path in our bucket that any string in [data] names, however deep: the most careful reading of what a document shows. */

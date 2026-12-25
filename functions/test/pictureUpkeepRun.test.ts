@@ -76,6 +76,8 @@ describe("the daily upkeep and the switch for deleting copies", () => {
       { name: "published/L/young", metadata: retired(29) },
       { name: "published/L/shown" },
       { name: "published/catalogue/old", metadata: { copiedAt: String(NOW - 8 * DAY) } },
+      { name: "published/catalogue/w200/old", metadata: { copiedAt: String(NOW - 8 * DAY) } },
+      { name: "published/catalogue/w200/on-a-board", metadata: { copiedAt: String(NOW - 8 * DAY) } },
       { name: "published/catalogue/on-a-board", metadata: { copiedAt: String(NOW - 8 * DAY) } },
     ], 2);
     mock.method(storageModule, "getStorage", () => ({ bucket: () => bucket }));
@@ -95,14 +97,14 @@ describe("the daily upkeep and the switch for deleting copies", () => {
       if (stored) fakes.db.docs.set(PICTURE_UPKEEP, stored);
       const summary = await keepPictureCopies(NOW, Date.now() + 60_000, rescue);
       assert.deepEqual(bucket.deleted, []);
-      assert.deepEqual([summary.files, summary.removalHeld, summary.retiredKept, summary.retiredRemoved, summary.sharedRemoved], [6, 2, 3, 0, 0]);
+      assert.deepEqual([summary.files, summary.removalHeld, summary.retiredKept, summary.retiredRemoved, summary.sharedRemoved], [8, 3, 3, 0, 0]);
     });
   }
 
   it("switched on, deletes only what is old enough and named by nothing", async () => {
     fakes.db.docs.set(PICTURE_UPKEEP, { removeCopies: true });
     const summary = await keepPictureCopies(NOW, Date.now() + 60_000, rescue);
-    assert.deepEqual(bucket.deleted.sort(), ["published/L/old-unnamed", "published/catalogue/old"]);
-    assert.deepEqual([summary.removalHeld, summary.retiredKept, summary.retiredRemoved, summary.sharedRemoved], [0, 2, 1, 1]);
+    assert.deepEqual(bucket.deleted.sort(), ["published/L/old-unnamed", "published/catalogue/old", "published/catalogue/w200/old"]);
+    assert.deepEqual([summary.removalHeld, summary.retiredKept, summary.retiredRemoved, summary.sharedRemoved], [0, 2, 1, 2]);
   });
 });

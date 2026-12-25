@@ -39,7 +39,7 @@ import {
 } from "./pictureAttribution";
 import { COPY_LIMITS, copySwitches, wantsCopy, type CopySwitches } from "./pictureCopies";
 import { storageMediaUrl } from "./publicMedia";
-import { namedPaths, retiredAtOf, retiredToRemove } from "./publishedPictures";
+import { namedPaths, pictureFileOf, retiredAtOf, retiredToRemove } from "./publishedPictures";
 import { queuePictureWarm, warmJobBetween, type PictureWarmJob } from "./pictureWarm";
 
 /** What a copy's file says of itself; absent fields for a file copied before files said so. */
@@ -545,7 +545,8 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     for (const path of shownPaths(await Promise.all(docs.slice(at, at + 50).map((doc) => doc.ref.get())))) still.add(path);
   }
   // Copies past their limit nothing shows now, and shared copies that no board has shown for a week.
-  const sharedUnshown = sharedOld.filter((name) => !still.has(name));
+  // A smaller copy goes only with its picture: until 25.12.2026 those of pictures boards show went after a week and were made again.
+  const sharedUnshown = sharedOld.filter((name) => !still.has(name) && !still.has(pictureFileOf(name)));
   // A copy only an Update waiting for staff shows is kept for it (src/updateReview.ts).
   const waitingNamed = new Set<string>();
   if (gone.size > 0) for (const doc of (await getFirestore().collection("pendingUpdates").get()).docs) namedPaths(doc.data(), waitingNamed);

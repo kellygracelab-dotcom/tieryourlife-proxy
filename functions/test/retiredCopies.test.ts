@@ -16,8 +16,10 @@ describe("a copy its list no longer names (20.11.2026)", () => {
       { name: "published/L/old", retiredAt: NOW - 31 * DAY },
       { name: "published/L/old-but-shown", retiredAt: NOW - 90 * DAY },
       { name: "published/L/never-retired", retiredAt: null },
+      { name: "published/L/w200/old-but-shown", retiredAt: NOW - 90 * DAY },
+      { name: "published/L/w200/old", retiredAt: NOW - 31 * DAY },
     ];
-    assert.deepEqual(retiredToRemove(files, new Set(["published/L/old-but-shown"]), NOW), ["published/L/old"]);
+    assert.deepEqual(retiredToRemove(files, new Set(["published/L/old-but-shown"]), NOW), ["published/L/old", "published/L/w200/old"]);
   });
 
   it("reads its mark from custom metadata, and no mark as none", () => {
