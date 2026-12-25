@@ -11,7 +11,7 @@
 
 import { entityKey, type Chosen } from "./pictureEntity";
 import { wantRank, wantScore, type Described, type Want } from "./pictureIntent";
-import { hitScore, matchScore, OWN_KINDS, type PictureHit, type PictureScope, type PictureSource } from "./pictureSources";
+import { hitScore, matchScore, OWN_KINDS, type PictureHit, type PictureScope } from "./pictureSources";
 import { wordsOf } from "./search";
 
 export interface OrderInput {
