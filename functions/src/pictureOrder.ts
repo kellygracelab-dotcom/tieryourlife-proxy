@@ -42,13 +42,13 @@ function rankingWant(want: Want | null, chosen: Chosen | null): Want | null {
  * How a search ranks hits for what its list wants. The [chosen] item's pictures come before all: its
  * catalogue's first, then its own from Commons (stage 2).
  */
-export function rankFor(input: OrderInput, chosen: Chosen | null = null, plants: ReadonlySet<string> = new Set()): (hit: PictureHit) => number {
+export function rankFor(input: OrderInput, chosen: Chosen | null = null, plants: ReadonlyMap<string, number> = new Map()): (hit: PictureHit) => number {
   const want = rankingWant(input.want ?? null, chosen);
   const keys = new Set(chosen?.keys ?? []);
   // The item's own Wikidata picture comes first where it shows a kind, or where nothing else does ("all"):
   // an animals list keeps iNaturalist's "Octopus" above Wikidata's "Octopoda".
   const lifted = (hit: PictureHit) => hit.source !== "wikidata" || hit.kind !== "thing" || input.scope === "all";
-  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : plants.has(hit.id) ? -0.5 : wantRank(hit, input.scope, want) + ((hit as Described).stray ? 1 : 0));
+  return (hit) => (keys.has(entityKey(hit)) && lifted(hit) ? (hit.source === "wikidata" ? -1 : -2) : plants.has(hit.id) ? -0.9 + plants.get(hit.id)! / 100 : wantRank(hit, input.scope, want) + ((hit as Described).stray ? 1 : 0));
 }
 
 /** Whether a person ranks after a thing that matches as well: everywhere but on a board of people, music or sport. */
@@ -124,21 +124,20 @@ export function withoutStrays<T extends PictureHit>(hits: readonly T[], page: nu
 const NAMED = 1.5;
 /** Called so by the name shown, or by the whole of another. */
 const CALLED_SO = 1.25;
-/** As many of the animals or plants a word names make a row to look at. */
-const ROW = 4;
 
 /**
- * Whether a quick animals search can show what iNaturalist has so far (25.12.2026). [taxa] is all it found,
- * in its order; [shown] has pictures, the rest is still coming and will stand below. So the animal that
- * would come first must be there, and with it a row of the animals named, or all of them.
+ * What a quick animals search shows of what iNaturalist has so far (25.12.2026). [taxa] is all it found, in
+ * its order; [ready] has pictures, the rest is still coming and will stand below what is shown. So null, to
+ * wait, unless the animal that would come first is ready; and while another the word names is coming, those
+ * named alone: three hedgehogs once came below a slug, wasps and fish.
  */
-export function enoughAnimals(input: OrderInput, taxa: readonly PictureHit[], shown: ReadonlySet<string>): boolean {
+export function animalsSoFar(input: OrderInput, taxa: readonly PictureHit[], ready: ReadonlySet<string>): Set<string> | null {
   const language = namesLanguage(input);
   const scored = taxa.map((hit) => ({ id: hit.id, score: animalScore(hit, input.typed, language) }));
   const best = scored.reduce<{ id: string; score: number } | null>((first, one) => (first === null || one.score < first.score ? one : first), null);
-  if (best === null || best.score > NAMED || !shown.has(best.id)) return false;
-  const named = scored.filter((one) => one.score <= NAMED);
-  return named.filter((one) => shown.has(one.id)).length >= Math.min(ROW, named.length);
+  if (best === null || best.score > NAMED || !ready.has(best.id)) return null;
+  const named = scored.filter((one) => one.score <= NAMED).map((one) => one.id);
+  return named.every((id) => ready.has(id)) ? new Set(ready) : new Set(named.filter((id) => ready.has(id)));
 }
 
 /** How a hit stands among those of its rank, lower first: its match, then a person after a thing. */
@@ -190,40 +189,51 @@ export function namesPlant(input: Pick<OrderInput, "scope" | "want">, hits: read
 /** Pictures of the plant itself an All search begins with. */
 export const PLANTS_FIRST = 6;
 
-/**
- * The hits an All search for a plant begins with, by id (Coordinator and QA, 25.12.2026): "Tulip" showed one
- * tulip, then manga, a game and films. The plant chosen, then others of its genus, then those called so
- * ("Guelder-rose"), each species once; not a roseroot, nor one a name in another language brought. The rest
- * of the search follows as before. Empty when the word names no plant.
- */
-export function plantsFirst(input: OrderInput, hits: readonly PictureHit[], chosen: Chosen | null, heard = false): Set<string> {
-  if (!namesPlant(input, hits, chosen, heard)) return new Set();
-  const language = namesLanguage(input);
-  const keys = new Set(chosen?.keys ?? []);
-  const latinOf = (hit: PictureHit) => (hit.source === "inaturalist" ? hit.subtitle ?? hit.title : hit.title).toLowerCase();
-  const genera = new Set(hits.filter((hit) => keys.has(entityKey(hit)) && isPlant(hit)).map((hit) => latinOf(hit).split(" ")[0]));
-  const score = (hit: PictureHit) => (keys.has(entityKey(hit)) ? 0 : genera.has(latinOf(hit).split(" ")[0]) ? 1 : 2 + animalScore(hit, input.typed, language));
-  const taken = new Set<string>();
-  return new Set(
-    hits
-      .filter((hit) => isPlant(hit) && score(hit) <= 2 + CALLED_SO)
-      .map((hit, order) => ({ hit, order, score: score(hit) + (hit.source === "inaturalist" ? 0 : 0.1) }))
-      .sort((left, right) => left.score - right.score || left.order - right.order)
-      .filter(({ hit }) => {
-        const name = latinOf(hit);
-        return !taken.has(name) && taken.add(name);
-      })
-      .slice(0, PLANTS_FIRST)
-      .map(({ hit }) => hit.id),
-  );
+/** What Wikidata calls the flower itself, where the species have items of their own: "common idea of a plant", "popular flower from Tulipa species". */
+const FLOWER_ABOUT = /\b(plants?|flowers?|trees?|shrubs?|plantas?|flor(es)?|plantes?|fleurs?|piant[ae]|fior[ei])\b|растени|цвет(ок|ка|ы|ков)|рослин|квіт|pflanze|blume|roślin|kwiat/iu;
+const NO_FLOWER = /\b(power|factory|industrial|treatment)\b/iu;
+
+/** The plants of a search that names one, by id: [first] to begin with, each with its place, [itself] those of them that are that plant, not only called so. */
+export interface Plants {
+  first: Map<string, number>;
+  itself: Set<string>;
 }
 
 /**
- * Whether a quick All search shows nothing yet (25.12.2026). "Rose" began with anime and games when both
- * iNaturalist and Wikidata were late, and what a person sees first stays on top; the whole answer begins
- * with roses. Only where the word is known to name a plant ([named]) and there is no row of them yet
- * ([plants] to show), while iNaturalist can still bring some.
+ * The hits an All search for a plant begins with (Coordinator and QA, 25.12.2026): "Tulip" showed one tulip,
+ * then manga, a game and films. The plant chosen, the flower Wikidata calls by the very word, others of the
+ * genus, then those only called so ("Guelder-rose"), each species once; not a roseroot, nor one a name in
+ * another language brought. The rest of the search follows as before. [taxa]: all iNaturalist found, those
+ * without a picture yet too, as they may tell the genus. Null when the word names no plant.
  */
-export function plantsStillComing(late: readonly PictureSource[], named: boolean, plants: number): boolean {
-  return named && plants < ROW && late.includes("inaturalist");
+export function plantsOf(input: OrderInput, hits: readonly PictureHit[], chosen: Chosen | null, heard = false, taxa: readonly PictureHit[] = []): Plants | null {
+  if (!namesPlant(input, hits, chosen, heard)) return null;
+  const language = namesLanguage(input);
+  const keys = new Set(chosen?.keys ?? []);
+  const called = (hit: PictureHit) => animalScore(hit, input.typed, language);
+  const exactly = (hit: PictureHit) => matchScore(hit.title, input.typed) === 0 || (hit.alias !== undefined && matchScore(hit.alias, input.typed) === 0);
+  const latinOf = (hit: PictureHit) => (hit.source === "inaturalist" ? hit.subtitle ?? hit.title : hit.title).toLowerCase();
+  const genusOf = (hit: PictureHit) => latinOf(hit).split(" ")[0]!;
+  const known = [...hits, ...taxa].filter(isPlant);
+  const genera = new Set(known.filter((hit) => keys.has(entityKey(hit)) || (hit.source === "inaturalist" && exactly(hit))).map(genusOf));
+  // "Orchid" is a family: no genus is it, and those called so are the orchids.
+  const kin = known.some((hit) => hit.source === "inaturalist" && genera.has(genusOf(hit)));
+  const flower = (hit: PictureHit) => hit.source === "wikidata" && hit.kind === "thing" && matchScore(hit.title, input.typed) === 0 && FLOWER_ABOUT.test(hit.subtitle ?? "") && !NO_FLOWER.test(hit.subtitle ?? "");
+  const score = (hit: PictureHit) => {
+    if (keys.has(entityKey(hit))) return 0;
+    if (flower(hit)) return 0.5;
+    if (!isPlant(hit)) return Infinity;
+    return genera.has(genusOf(hit)) ? 1 : 2 + called(hit);
+  };
+  const taken = new Set<string>();
+  const first = hits
+    .map((hit, order) => ({ hit, order, score: score(hit) + (hit.source === "inaturalist" ? 0 : 0.1) }))
+    .filter((one) => one.score <= 2.1 + CALLED_SO)
+    .sort((left, right) => left.score - right.score || left.order - right.order)
+    .filter(({ hit }) => {
+      const name = latinOf(hit);
+      return !taken.has(name) && taken.add(name);
+    })
+    .slice(0, PLANTS_FIRST);
+  return { first: new Map(first.map(({ hit }, at) => [hit.id, at])), itself: new Set(first.filter((one) => !kin || one.score < 2).map(({ hit }) => hit.id)) };
 }

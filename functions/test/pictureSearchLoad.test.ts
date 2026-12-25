@@ -1064,10 +1064,11 @@ describe("a quick search's deadline (26.11.2026)", () => {
       return Response.json(JSON.parse((await answer.text()).replaceAll("big cat", "genus of plants")));
     });
     const quick = await get({ q: "Lion", scope: "all", part: "quick" });
-    const first = (quick.body.items as { source: string; title: string }[]).slice(0, 5);
-    assert.deepEqual(first.map((hit) => hit.source).sort(), ["inaturalist", "inaturalist", "inaturalist", "inaturalist", "wikidata"]);
-    assert.ok(items(quick).some((hit) => hit.source === "tmdb"), "the film after them");
+    assert.deepEqual(items(quick).map((hit) => hit.source).sort(), ["inaturalist", "inaturalist", "inaturalist", "inaturalist", "wikidata"], "no film above the plants still to come");
+    assert.equal(quick.body.rest, true);
     release();
+    const full = items(await get({ q: "Lion", scope: "all" })).map((hit) => hit.source);
+    assert.ok(full.indexOf("tmdb") > full.indexOf("inaturalist"), "the film after them");
   });
 
   it("shows iNaturalist's animals at once in animals when only Wikidata is late, and leaves All as it was", async () => {
