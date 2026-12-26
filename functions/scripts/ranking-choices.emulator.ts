@@ -411,6 +411,78 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     assert.deepEqual(await retiredIn(folder, cards[0].imageUrl), all);
   });
 
+  it("keeps a shared link's own cards, one set for a person and list, in no Rankings, and takes them away (26.12.2026)", async () => {
+    const six = await person("sheet-six");
+    const at = `/lists/${list}/shared-cards/mine`;
+    const doc = db.collection("sharedCards").doc(`${list}_${six.uid}`);
+    const kept = await call(six.token, "POST", "/lists/pictures/keep", { url: "https://example.invalid/shared-photo.png" });
+    assert.equal(kept.status, 200, JSON.stringify(kept));
+    const addedCards = [
+      { key: "lion", title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT },
+      { key: "own", title: "My own", pictureId: kept.body.pictureId },
+      { key: "word", title: "Only a word" },
+    ];
+    const guestAnswer = await call(guest, "PUT", at, { addedCards });
+    assert.deepEqual([guestAnswer.status, guestAnswer.body.code], [403, "NOT_SIGNED_IN"]);
+    for (const wrong of [{}, { addedCards: [] }, { addedCards: [{ title: "no key" }] }, { addedCards: [{ key: "a", title: "" }] }, { addedCards: [addedCards[0], addedCards[0]] }]) {
+      const refused = await call(six.token, "PUT", at, wrong);
+      assert.deepEqual([refused.status, refused.body.code, refused.body.detail], [400, "INVALID", "addedCards"], JSON.stringify(refused));
+    }
+    const missing = await call(six.token, "PUT", "/lists/AAAAAAAAAAAAAAAAAAAA/shared-cards/mine", { addedCards });
+    assert.deepEqual([missing.status, missing.body.code], [404, "NOT_FOUND"]);
+
+    const count = (await db.collection("publishedLists").doc(list).get()).get("rankingCount");
+    const saved = await call(six.token, "PUT", at, { addedCards });
+    assert.equal(saved.status, 200, JSON.stringify(saved));
+    const cards = saved.body.addedCards as { key: string; title: string; imageUrl: string | null }[];
+    assert.deepEqual([saved.body.id, saved.body.revision, cards.map((card) => card.key)], [doc.id, 1, ["lion", "own", "word"]]);
+    const stored = (await doc.get()).data()!;
+    const folder = String(stored.folder);
+    assert.match(folder, /^shared-[0-9a-f]{32}$/);
+    for (const card of cards.slice(0, 2)) assert.ok(card.imageUrl?.includes(folder) && !card.imageUrl.includes(six.uid), String(card.imageUrl));
+    assert.equal(cards[2].imageUrl, null);
+    assert.equal((await db.collection("publishedLists").doc(list).get()).get("rankingCount"), count);
+    assert.equal(ids(await sheet(one.token)).includes(six.uid), false);
+
+    // The same again keeps the copies, the photograph's too, and the one document.
+    const files = await filesIn(folder, cards[0].imageUrl!);
+    const again = await call(six.token, "PUT", at, { addedCards });
+    assert.deepEqual([again.status, again.body.revision, (again.body.addedCards as typeof cards).map((card) => card.imageUrl)], [200, 2, cards.map((card) => card.imageUrl)], JSON.stringify(again));
+    assert.deepEqual(await filesIn(folder, cards[0].imageUrl!), files);
+    // A card taken out: its copy is retired, the other keeps its key.
+    const fewer = await call(six.token, "PUT", at, { addedCards: [{ ...cards[0] }] });
+    assert.deepEqual([fewer.status, (fewer.body.addedCards as typeof cards).map((card) => card.key)], [200, ["lion"]], JSON.stringify(fewer));
+    assert.equal((await retiredIn(folder, cards[0].imageUrl!)).length, 1);
+
+    // Reported by the link's code, taken down by staff with its copies.
+    const code = "sharedab";
+    await db.collection("rankings").doc(code).set({ listId: list, ownerUid: six.uid, ownerAnonymous: false, snapshot: { items: [] } });
+    try {
+      assert.equal((await call(guest, "POST", "/lists/report", { target: { kind: "link", code }, reason: "spam" })).status, 204);
+      const owner = await ownerToken();
+      const row = ((await call(owner, "GET", "/lists/reports")).body.subjects as { target: unknown; linkCode?: string; sharedCards?: unknown[] }[]).find((one_) => one_.linkCode === code)!;
+      assert.equal(row.sharedCards?.length, 1);
+      const settled = await call(owner, "POST", "/lists/report/settle", { target: row.target, decision: "takedown" });
+      assert.equal(settled.status, 204, JSON.stringify(settled));
+      assert.equal((await doc.get()).exists, false);
+      assert.deepEqual(await filesIn(folder, cards[0].imageUrl!), []);
+
+      // Kept again: another folder. The person's own DELETE, twice; then the account's erasure.
+      const back = await call(six.token, "PUT", at, { addedCards: [addedCards[0]] });
+      assert.equal(back.status, 200, JSON.stringify(back));
+      const next = String((await doc.get()).get("folder"));
+      assert.notEqual(next, folder);
+      assert.deepEqual([(await call(six.token, "DELETE", at)).status, (await call(six.token, "DELETE", at)).status], [204, 204]);
+      assert.deepEqual([(await doc.get()).exists, await filesIn(next, cards[0].imageUrl!)], [false, []]);
+      assert.equal((await call(six.token, "PUT", at, { addedCards: [addedCards[0]] })).status, 200);
+      const last = String((await doc.get()).get("folder"));
+      assert.equal((await call(six.token, "DELETE", "/boards/account")).status, 204);
+      assert.deepEqual([(await doc.get()).exists, await filesIn(last, cards[0].imageUrl!)], [false, []]);
+    } finally {
+      await db.collection("rankings").doc(code).delete();
+    }
+  });
+
   it("withdraws a ranking with the likes it was given and its copies", async () => {
     const added = await call(three.token, "PUT", `/lists/${list}/rankings/mine`, { tierLabels: ["S"], rows: [[3]], addedCards: [{ title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT }] });
     assert.equal(added.status, 200, JSON.stringify(added));

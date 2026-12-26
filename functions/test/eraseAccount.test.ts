@@ -108,7 +108,11 @@ describe("eraseAccount", () => {
     db.seed("rankingLikes/fan:L1_old1", { rankingId: "L1_old1", listId: "L1", uid: "fan", rankedBy: "old1" });
     db.seed("rankingLikes/old1:L2_other", { rankingId: "L2_other", listId: "L2", uid: "old1", rankedBy: "other" });
     db.seed("likeQuota/old1", { events: [1] });
+    const shared = `shared-${"b".repeat(32)}`;
+    db.seed("sharedCards/L3_old1", { listId: "L3", uid: "old1", folder: shared, addedCards: [], picturesFrom: [] });
     await eraseAccount("old1");
+    assert.equal(db.get("sharedCards/L3_old1"), undefined);
+    assert.ok(log.includes(`deleteFiles published/${shared}/`));
     assert.equal(db.get("rankings/L1_old1"), undefined);
     assert.equal(db.get("publishedLists/L1")?.rankingCount, 0);
     assert.equal(db.get("rankingLikes/fan:L1_old1"), undefined);
@@ -129,6 +133,9 @@ describe("eraseAccount", () => {
     db.seed(`rankings/${ORIGINAL}_reader`, { listId: ORIGINAL, uid: "reader" });
     db.seed(`publishedLists/${COPY}`, { authorUid: "other", revision: 2, picturesFrom: [ORIGINAL], coverImageUrl: null, previewImages: [], items: [{ title: "photo", imageUrl: at(COPY, `${ORIGINAL}-pic1`) }, { title: "art", imageUrl: at(COPY, ART) }] });
     db.seed("rankings/L9_reader", { listId: "L9", uid: "reader", picturesFrom: [ORIGINAL], addedCards: [{ title: "photo", imageUrl: at("ranking-L9_reader", `${ORIGINAL}-pic1`) }] });
+    const shared = `shared-${"a".repeat(32)}`;
+    db.seed("sharedCards/L9_reader", { listId: "L9", uid: "reader", folder: shared, picturesFrom: [ORIGINAL], addedCards: [{ key: "a", title: "photo", imageUrl: at(shared, `${ORIGINAL}-pic1`) }] });
+    files.push(`published/${shared}/${ORIGINAL}-pic1`);
     files.push(`published/${COPY}/${ORIGINAL}-pic1`, `published/${COPY}/${ART}`, `published/ranking-L9_reader/${ORIGINAL}-pic1`);
     await eraseAccount("old1");
     const copy = db.get(`publishedLists/${COPY}`)!;
@@ -137,6 +144,8 @@ describe("eraseAccount", () => {
     assert.equal((db.get("rankings/L9_reader")!.addedCards as { imageUrl: string | null }[])[0].imageUrl, null);
     assert.ok(log.includes(`deleteFile published/${COPY}/${ORIGINAL}-pic1`));
     assert.ok(log.includes(`deleteFile published/ranking-L9_reader/${ORIGINAL}-pic1`));
+    assert.deepEqual(db.get("sharedCards/L9_reader")!.addedCards, [{ key: "a", title: "photo", imageUrl: null }]);
+    assert.ok(log.includes(`deleteFile published/${shared}/${ORIGINAL}-pic1`));
     assert.ok(!log.includes(`deleteFile published/${COPY}/${ART}`));
     assert.equal(db.get(`rankings/${ORIGINAL}_reader`), undefined);
     assert.ok(log.includes(`deleteFiles published/ranking-${ORIGINAL}_reader/`));

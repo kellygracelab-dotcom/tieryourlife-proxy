@@ -122,6 +122,37 @@ describe("addressedReportReachesTheRightSubject", () => {
   });
 });
 
+describe("a report about a shared link's own cards", () => {
+  const CODE = "abcdefgh";
+  beforeEach(() => {
+    fakes.db.seed(`rankings/${CODE}`, { listId: LIST, ownerUid: "linker", ownerAnonymous: false });
+    fakes.db.seed(`sharedCards/${LIST}_linker`, { uid: "linker", listId: LIST, folder: "f", revision: 1, addedCards: [{ key: "a", title: "Mine", imageUrl: null }] });
+  });
+  const send = async (target: unknown) => {
+    const { sent, response } = reply();
+    await reportAnything(response, { uid: "guest", isAnonymous: true } as unknown as Identity, { target, reason: "hate" });
+    return sent;
+  };
+
+  it("goes by the link's code, is kept under its owner, and staff see the cards", async () => {
+    assert.equal((await send({ kind: "link", code: CODE })).status, 204);
+    const [row] = await readSubjectQueue();
+    assert.deepEqual([row.kind, row.target, row.linkCode, row.sharedCards, row.gone], ["ranking", { kind: "ranking", listId: LIST, uid: "linker" }, CODE, [{ title: "Mine", imageUrl: null }], false]);
+    fakes.db.docs.delete(`sharedCards/${LIST}_linker`);
+    const [after] = await readSubjectQueue();
+    assert.deepEqual([after.gone, after.sharedCards], [true, undefined]);
+  });
+
+  it("holds for a list its author withdrew, not for one under review, nor a link without such cards", async () => {
+    fakes.db.seed(`publishedLists/${LIST}`, { title: "Pizza", authorUid: "author", underReview: true });
+    assert.equal((await send({ kind: "link", code: CODE })).status, 404);
+    fakes.db.docs.delete(`publishedLists/${LIST}`);
+    assert.equal((await send({ kind: "link", code: CODE })).status, 204);
+    fakes.db.docs.delete(`sharedCards/${LIST}_linker`);
+    for (const code of [CODE, "nobodyab", undefined]) assert.equal((await send({ kind: "link", code })).status, 404);
+  });
+});
+
 describe("the old report by a list's id", () => {
   it("still works, and the new call with a list target is the same report", async () => {
     const guest = { uid: "guest", isAnonymous: true, name: null, picture: null, email: null, banKeys: [] } as unknown as Identity;

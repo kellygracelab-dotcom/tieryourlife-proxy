@@ -40,6 +40,7 @@ import {
 import { COPY_LIMITS, copySwitches, wantsCopy, type CopySwitches } from "./pictureCopies";
 import { storageMediaUrl } from "./publicMedia";
 import { namedPaths, pictureFileOf, retiredAtOf, retiredToRemove } from "./publishedPictures";
+import { SHARED_CARDS, sharedFolderOf } from "./sharedCards";
 import { queuePictureWarm, warmJobBetween, type PictureWarmJob } from "./pictureWarm";
 
 /** What a copy's file says of itself; absent fields for a file copied before files said so. */
@@ -203,7 +204,8 @@ export function withMovedCopy<T extends ShownPictures>(pictures: T, path: string
 export type PictureDoc = "list" | "ranking" | "board";
 
 export function pictureDocOf(ref: DocumentReference): PictureDoc {
-  return ref.parent.id === "rankings" ? "ranking" : ref.parent.id === "boards" ? "board" : "list";
+  // A shared link's own cards (src/sharedCards.ts) are kept as a ranking's added cards are.
+  return ref.parent.id === "rankings" || ref.parent.id === SHARED_CARDS ? "ranking" : ref.parent.id === "boards" ? "board" : "list";
 }
 
 /**
@@ -235,9 +237,11 @@ export function pictureFields(before: ShownPictures, after: ShownPictures, kind:
   return fields;
 }
 
-/** A list's or a ranking's folder of copies; boards share one. */
-export function copyFolderOf(ref: DocumentReference): string {
+/** A list's or a ranking's folder of copies; boards share one, and a shared link's cards name theirs in [data]. */
+export function copyFolderOf(ref: DocumentReference, data?: Record<string, unknown>): string {
   const kind = pictureDocOf(ref);
+  const shared = ref.parent.id === SHARED_CARDS ? sharedFolderOf(data?.folder) : null;
+  if (shared !== null) return `published/${shared}/`;
   return kind === "ranking" ? `published/ranking-${ref.id}/` : kind === "board" ? SHARED_COPIES : `published/${ref.id}/`;
 }
 
@@ -338,7 +342,7 @@ export async function copyQueuedPictures(untilMs: number): Promise<Record<string
     const doc = await ref.get();
     let wanted = doc.exists ? stillToCopy(shownPictures(doc.data(), pictureDocOf(ref)), switches) : [];
     if (wanted.length > 0) {
-      const copies = (await copyCataloguePictures(copyFolderOf(ref), wanted, tools, { withinMs: Math.max(5_000, Math.min(COPY_WINDOW_MS, untilMs - Date.now())) })).copies;
+      const copies = (await copyCataloguePictures(copyFolderOf(ref, doc.data()), wanted, tools, { withinMs: Math.max(5_000, Math.min(COPY_WINDOW_MS, untilMs - Date.now())) })).copies;
       if (copies.size > 0) {
         const written = await rewritePictures(ref, (pictures) => withCatalogueCopies(pictures as ShownPictures & Parameters<typeof withCatalogueCopies>[0], copies)).catch((error) => {
           console.error(`Picture copies: ${ref.path} not written: ${(error as Error).message}`);
@@ -367,11 +371,11 @@ const MAX_REFRESHES_PER_RUN = 2000;
 /** A shared copy no board shows any more goes after this long: time enough for a board on its way to name it. */
 const SHARED_UNSHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Every document that shows pictures: published lists, ranking snapshots, and the boards accounts keep (not thrown away). */
+/** Every document that shows pictures: published lists, ranking snapshots, shared links' own cards, and the boards accounts keep (not thrown away). */
 export async function picturedDocs(): Promise<QueryDocumentSnapshot[]> {
   const db = getFirestore();
-  const [lists, rankings, boards] = await Promise.all([db.collection("publishedLists").get(), db.collection("rankings").get(), db.collectionGroup("boards").get()]);
-  return [...lists.docs, ...rankings.docs, ...boards.docs.filter((doc) => doc.get("deleted") !== true)];
+  const [lists, rankings, shared, boards] = await Promise.all([db.collection("publishedLists").get(), db.collection("rankings").get(), db.collection(SHARED_CARDS).get(), db.collectionGroup("boards").get()]);
+  return [...lists.docs, ...rankings.docs, ...shared.docs, ...boards.docs.filter((doc) => doc.get("deleted") !== true)];
 }
 
 /** How the upkeep looks at a catalogue address and asks a catalogue by id; `refreshPictures` hands it its own requests. */
@@ -478,7 +482,7 @@ export async function keepPictureCopies(nowMs: number, untilMs: number, rescue: 
     if (wanted.length === 0) continue;
     const copies = board
       ? await copyToShared(wanted, tools, COPY_WINDOW_MS)
-      : (await copyCataloguePictures(copyFolderOf(doc.ref), wanted, tools, { withinMs: COPY_WINDOW_MS })).copies;
+      : (await copyCataloguePictures(copyFolderOf(doc.ref, doc.data()), wanted, tools, { withinMs: COPY_WINDOW_MS })).copies;
     if (copies.size === 0) continue;
     summary.copied += copies.size;
     const written = await rewritePictures(doc.ref, (pictures) => withCatalogueCopies(pictures as ShownPictures & Parameters<typeof withCatalogueCopies>[0], copies)).catch((error) => {

@@ -72,8 +72,8 @@ const LIST_ID = /^[A-Za-z0-9]{20}$/;
 
 /**
  * Whether a request to `lists` puts something of the caller's in front of other people: a new list
- * (`POST /lists`), its Update (`POST /lists/{id}`), a ranking (`PUT /lists/{id}/rankings/mine`), the name
- * and face on everything of theirs (`PATCH /lists`), a topic (`POST /lists/topics`) or a section
+ * (`POST /lists`), its Update (`POST /lists/{id}`), a ranking (`PUT /lists/{id}/rankings/mine`), a shared link's
+ * own cards (`PUT /lists/{id}/shared-cards/mine`), the name and face on everything of theirs (`PATCH /lists`), a topic (`POST /lists/topics`) or a section
  * proposal (`POST /lists/sections/proposals`). Reading, following, liking, reporting, taking, withdrawing
  * and every private board are not.
  */
@@ -81,7 +81,7 @@ export function contributesPublicly(method: string, segments: readonly string[])
   if (method === "POST" && segments.length === 0) return true;
   if (method === "POST" && segments.length === 1 && LIST_ID.test(segments[0])) return true;
   if (method === "PATCH" && segments.length === 0) return true;
-  if (method === "PUT" && segments.length === 3 && segments[1] === "rankings" && segments[2] === "mine") return true;
+  if (method === "PUT" && segments.length === 3 && (segments[1] === "rankings" || segments[1] === "shared-cards") && segments[2] === "mine") return true;
   if (method === "POST" && segments.length === 1 && segments[0] === "topics") return true;
   if (method === "POST" && segments.length === 2 && segments[0] === "sections" && segments[1] === "proposals") return true;
   return false;

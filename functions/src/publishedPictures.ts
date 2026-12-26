@@ -352,12 +352,14 @@ export async function discardPublishedOrQueue(listId: string, reason: WebCdnPurg
   await deletePrefixesOrQueue(publicFoldersOf(listId), { listId, reason }, bucket);
 }
 
+const NAMED_RANKING = /ranking-[A-Za-z0-9]{20}_[A-Za-z0-9]{1,128}-/g;
 const PUBLISHED_FILE = /\/o\/published%2F([^/?#%]+)%2F([^/?#]+)/i;
 
 /**
  * Where a copy in another list's folder should live in this one's. A list made
  * from somebody else's keeps their pictures only while their list does, so it
- * takes copies of its own: `{otherList}-{name}`.
+ * takes copies of its own: `{otherList}-{name}`. From a ranking's folder the copy is `ranking-{name}`: that
+ * folder's name holds its reader's uid, which a picture's public address must not carry on (26.12.2026).
  */
 export function foreignCopyOf(listId: string, url: string | null): { from: string; to: string; list: string } | null {
   url = url === null ? null : storageMediaUrl(url);
@@ -372,7 +374,7 @@ export function foreignCopyOf(listId: string, url: string | null): { from: strin
     return null;
   }
   if (other === listId || name.includes("/")) return null;
-  return { from: publishedPath(other, name), to: publishedPath(listId, `${other}-${name}`), list: other };
+  return { from: publishedPath(other, name), to: publishedPath(listId, `${other}-${name}`.replace(NAMED_RANKING, "ranking-")), list: other };
 }
 
 interface PictureAddresses {
@@ -482,7 +484,8 @@ const LIST_ID = /^[A-Za-z0-9]{20}$/;
 export function sourcesInNames(names: readonly string[]): string[] {
   const found = new Set<string>();
   for (const name of names) {
-    const parts = name.split("-");
+    // By way of a ranking's or a shared link's folder, the list stands behind that folder's own part.
+    const parts = name.replace(/^(?:ranking-|shared-[0-9a-f]{32}-)+/, "").split("-");
     for (let at = 0; at < parts.length - 1 && LIST_ID.test(parts[at]); at++) found.add(parts[at]);
   }
   return [...found];
