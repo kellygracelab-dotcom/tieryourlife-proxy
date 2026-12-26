@@ -467,7 +467,7 @@ function timestamp(value: unknown): number | null {
  * board written by a future version with a different id scheme should still
  * come back.
  */
-function uid(value: unknown): string | null {
+export function uid(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 && trimmed.length <= 100 ? trimmed : null;

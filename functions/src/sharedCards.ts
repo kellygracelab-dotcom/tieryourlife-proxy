@@ -21,12 +21,12 @@ import { deletePrefixesOrQueue } from "./pictureDeletions";
 import { pictureNameOf } from "./publishedPictures";
 import { rankingIdOf } from "./rankingLikes";
 import { MAX_ADDED_CARDS } from "./rankings";
+import { uid as cardUid } from "./sync";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 
 export const SHARED_CARDS = "sharedCards";
 /** `/lists/{id}/shared-cards/mine`. */
 export const SHARED_CARDS_PATH = "shared-cards";
-const KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const FOLDER = /^shared-[0-9a-f]{32}$/;
 /** A link's code, as the site's function makes them (functions/src/ranking.ts there). */
 const LINK_CODE = /^[23456789abcdefghjkmnpqrstuvwxyz]{8}$/;
@@ -44,11 +44,14 @@ export function sharedFolderOf(value: unknown): string | null {
   return typeof value === "string" && FOLDER.test(value) ? value : null;
 }
 
-/** Each card's `key`, in order; null unless there are 1 to 50 cards, each with a key of its own. */
+/**
+ * Each card's `key`, in order; null unless there are 1 to 50 cards, each with a key of its own. The key is the
+ * card's uid on its board, so whatever a board takes is taken: a card found by a search is `tmdb:603`.
+ */
 export function sharedKeys(raw: unknown): string[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_ADDED_CARDS) return null;
   const keys = raw.map((card) => (card as { key?: unknown } | null)?.key);
-  if (!keys.every((key): key is string => typeof key === "string" && KEY.test(key))) return null;
+  if (!keys.every((key): key is string => typeof key === "string" && cardUid(key) === key)) return null;
   return new Set(keys).size === keys.length ? keys : null;
 }
 
