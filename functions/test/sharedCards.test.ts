@@ -6,7 +6,7 @@ import { copyFolderOf, pictureDocOf, shownPictures } from "../src/pictureCopyUpk
 import { addressOf, foreignCopyOf, sourcesInNames } from "../src/publishedPictures";
 import { contributesPublicly } from "../src/rulesConsent";
 import { movesLists } from "../src/community";
-import { newSharedFolder, ownerOfLink, removeSharedCards, removeSharedCardsWhere, SHARED_CARDS, sweepSharedCards, UNLINKED_KEEP_MS, sharedCardsRefusal, sharedCardsWire, sharedFolderOf, sharedKeys } from "../src/sharedCards";
+import { newSharedFolder, ownerOfLink, removeSharedCards, removeSharedCardsOf, removeSharedCardsWhere, SHARED_CARDS, sweepSharedCards, UNLINKED_KEEP_MS, sharedCardsRefusal, sharedCardsWire, sharedFolderOf, sharedKeys } from "../src/sharedCards";
 
 const LIST = "AbCdEfGhIjKlMnOpQrSt";
 const FOLDER = `shared-${"0123456789abcdef".repeat(2)}`;
@@ -95,6 +95,55 @@ describe("taking a shared link's own cards away", () => {
     await removeSharedCards(LIST, "me", "withdrawn");
     assert.ok(fakes.log.includes(`deleteFiles published/${FOLDER}/`));
     assert.deepEqual(notes(), []);
+  });
+
+  describe("with a guest swept after thirty days", () => {
+    const OTHER = "ZyXwVuTsRqPoNmLkJiHg";
+    const folderOf = (at: number) => `shared-${String(at).repeat(32)}`;
+    const link = (code: string, listId: string, ownerUid: string) => {
+      const data = { listId, ownerUid, rows: [{ cards: [0, 1] }], snapshot: { items: [{ title: "Lion" }] }, sharedCards: { id: `${listId}_${ownerUid}`, revision: 1, keys: ["a"] } };
+      fakes.db.seed(`rankings/${code}`, data);
+      return data;
+    };
+    const kept = (...ids: string[]) => ids.map((id) => fakes.db.get(`${SHARED_CARDS}/${id}`) !== undefined);
+
+    it("their cards and pictures go though a link still names them; the link stays as it is", async () => {
+      seed(`${LIST}_guest`, LIST, "guest", FOLDER);
+      seed(`${LIST}_somebody`, LIST, "somebody", folderOf(1));
+      fakes.files.push(`published/${FOLDER}/p1`);
+      const before = link("guestlnk", LIST, "guest");
+      assert.equal(await removeSharedCardsOf(["guest", "guest-without-any"]), 1);
+      assert.deepEqual(kept(`${LIST}_guest`, `${LIST}_somebody`), [false, true]);
+      assert.deepEqual(fakes.log.filter((line) => line.startsWith("deleteFiles")), [`deleteFiles published/${FOLDER}/`]);
+      assert.deepEqual(notes(), [["erased", [`published/${FOLDER}/p1`]]]);
+      assert.deepEqual(fakes.db.get("rankings/guestlnk"), before);
+    });
+
+    it("a link the guest took to an account before keeps the account's cards", async () => {
+      seed(`${LIST}_account`, LIST, "account", FOLDER);
+      const before = link("claimedl", LIST, "account");
+      assert.equal(await removeSharedCardsOf(["guest"]), 0);
+      assert.deepEqual(kept(`${LIST}_account`), [true]);
+      assert.deepEqual(fakes.db.get("rankings/claimedl"), before);
+      assert.ok(!fakes.log.some((line) => line.startsWith("deleteFiles")));
+    });
+
+    it("cards behind two links go for both lists, and both links stay", async () => {
+      seed(`${LIST}_guest`, LIST, "guest", folderOf(2));
+      seed(`${OTHER}_guest`, OTHER, "guest", folderOf(3));
+      // Two links to one list share one set; the third is to another list.
+      for (const [code, listId] of [["linkonea", LIST], ["linktwob", LIST], ["linkthre", OTHER]] as const) link(code, listId, "guest");
+      assert.equal(await removeSharedCardsOf(["guest"]), 2);
+      assert.deepEqual(kept(`${LIST}_guest`, `${OTHER}_guest`), [false, false]);
+      assert.deepEqual(fakes.log.filter((line) => line.startsWith("deleteFiles")).sort(), [`deleteFiles published/${folderOf(2)}/`, `deleteFiles published/${folderOf(3)}/`]);
+      assert.ok(["linkonea", "linktwob", "linkthre"].every((code) => fakes.db.get(`rankings/${code}`) !== undefined));
+    });
+
+    it("more guests than one question to Firestore holds", async () => {
+      const guests = Array.from({ length: 65 }, (_, at) => `g${at}`);
+      guests.forEach((uid) => seed(`${LIST}_${uid}`, LIST, uid, newSharedFolder()));
+      assert.equal(await removeSharedCardsOf(guests), 65);
+    });
   });
 
   it("the nightly look takes what no link names after a day, and nothing else", async () => {

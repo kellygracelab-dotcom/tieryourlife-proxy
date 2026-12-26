@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { UserRecord } from "firebase-admin/auth";
 import { deleteStillAbandoned } from "../src/sweep";
@@ -48,6 +50,11 @@ describe("linkedAccountSurvivesPendingGuestCleanup", () => {
     assert.deepEqual(result, { deleted: ["abandoned"], failures: [], kept: 1 });
     assert.deepEqual(auth.deletions, [["abandoned"]], "the linked account is never sent for deletion");
     assert.ok(auth.live.has("linked"));
+  });
+
+  it("the sweep takes the shared cards of the guests it deleted, and of nobody it kept", () => {
+    const sweep = readFileSync(join(__dirname, "..", "..", "src", "sweep.ts"), "utf8");
+    assert.match(sweep, /const \{ deleted, failures, kept \} = await deleteStillAbandoned\([\s\S]*await removeSharedCardsOf\(deleted\)/);
   });
 
   it("keeps a guest that opened the app since the listing", async () => {
