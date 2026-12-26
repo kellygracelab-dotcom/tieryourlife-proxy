@@ -44,14 +44,22 @@ export function sharedFolderOf(value: unknown): string | null {
   return typeof value === "string" && FOLDER.test(value) ? value : null;
 }
 
+/** Line breaks, control characters and broken halves of a character: no card's uid has them. */
+const UNREADABLE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;
+
 /**
- * Each card's `key`, in order; null unless there are 1 to 50 cards, each with a key of its own. The key is the
- * card's uid on its board, so whatever a board takes is taken: a card found by a search is `tmdb:603`.
+ * A card's key is its uid on its board, read by the board's rule: a card found by a search is `tmdb:603`.
+ * The website's function keeps the same rule for the keys a link names.
  */
+function isKey(value: unknown): value is string {
+  return typeof value === "string" && cardUid(value) === value && !UNREADABLE.test(value);
+}
+
+/** Each card's `key`, in order; null unless there are 1 to 50 cards, each with a key of its own. */
 export function sharedKeys(raw: unknown): string[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_ADDED_CARDS) return null;
   const keys = raw.map((card) => (card as { key?: unknown } | null)?.key);
-  if (!keys.every((key): key is string => typeof key === "string" && cardUid(key) === key)) return null;
+  if (!keys.every(isKey)) return null;
   return new Set(keys).size === keys.length ? keys : null;
 }
 
