@@ -160,6 +160,25 @@ export async function removeSharedCardsWhere(field: "listId" | "uid", value: str
   for (const doc of found.docs) await removeOne(doc.ref, reason);
 }
 
+/** Firestore's ceiling for one `in`. */
+const IN_LIMIT = 30;
+
+/**
+ * The cards of every one of [uids], swept guests: the links stay open with the list's own cards. A set that
+ * cannot go does not hold up the others; the first failure is thrown once all were tried. How many went.
+ */
+export async function removeSharedCardsOf(uids: readonly string[]): Promise<number> {
+  const shared = getFirestore().collection(SHARED_CARDS);
+  const failures: unknown[] = [];
+  let removed = 0;
+  for (let at = 0; at < uids.length; at += IN_LIMIT) {
+    const found = await shared.where("uid", "in", uids.slice(at, at + IN_LIMIT)).select().get();
+    for (const doc of found.docs) await removeOne(doc.ref, "erased").then(() => removed++, (error) => failures.push(error));
+  }
+  if (failures.length > 0) throw failures[0];
+  return removed;
+}
+
 /** Whose link [code] is and of which list, when it can show cards of theirs; null otherwise. */
 export async function ownerOfLink(code: unknown): Promise<{ listId: string; uid: string; code: string } | null> {
   if (typeof code !== "string" || !LINK_CODE.test(code)) return null;

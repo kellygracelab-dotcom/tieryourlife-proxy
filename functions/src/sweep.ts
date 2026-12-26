@@ -12,7 +12,7 @@ import { forgetWaitsOf, sweepSearchWaits } from "./searchWaits";
 import { sweepPushPreviews } from "./ownerPush";
 import { sweepWarmReceipts } from "./pictureWarm";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
-import { sweepSharedCards } from "./sharedCards";
+import { removeSharedCardsOf, sweepSharedCards } from "./sharedCards";
 
 /** Firebase's own ceiling for one page of users, and for one batch delete. */
 const PAGE_SIZE = 1000;
@@ -129,6 +129,11 @@ export const sweepGuests = onSchedule(
     await forgetLedgerRows(new Set(deleted));
     // Photographs a guest uploaded: no board of theirs can be kept, so no picture sweep reaches them (PX12).
     await forgetGuestUploads(deleted);
+    // Their own cards behind shared links; the links stay, with the list's cards (Coordinator, 26.12.2026).
+    await removeSharedCardsOf(deleted).catch((error) => {
+      console.error("Guest shared cards not forgotten", error);
+      run.trouble("guestSharedCards", error);
+    });
     // Their phones and the searches they waited for: an anonymous account cannot come back for them.
     await Promise.all([forgetTokensOf(deleted), forgetWaitsOf(deleted)]).catch((error) => {
       console.error("Guest pushes not forgotten", error);
