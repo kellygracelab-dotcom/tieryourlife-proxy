@@ -8,7 +8,9 @@
  * subjectPhotoUrl, reporterUid, weighs, reason, note, createdAt, updatedAt}`, server only. `subject` is
  * `ranking_{listId}_{uid}`, `author_{uid}` or `avatar_{uid}`: one report per person per subject, a second
  * replaces the first and is not counted again; the same reason and note again write nothing. The day's
- * report quota is the one lists use. Nothing is hidden automatically: staff decide from
+ * report quota is the one lists use. The cards of their own a person's shared link shows
+ * (src/sharedCards.ts) are reported by the link's code, `{kind: "link", code}`, and kept under the same
+ * subject as their ranking of that list, with `linkCode`: a takedown removes both. Nothing is hidden automatically: staff decide from
  * `GET /lists/reports` (`subjects`) and `POST /lists/report/settle`.
  */
 
@@ -20,6 +22,7 @@ import { replaceKeptBans } from "./banIdentities";
 import { countToday, nextDayMs } from "./dailyCount";
 import { REPORT_REASONS, type Reason } from "./moderation";
 import { rankingIdOf } from "./rankingLikes";
+import { SHARED_CARDS, sharedCardsId, sharedCardsWire } from "./sharedCards";
 
 export const SUBJECT_REPORTS = "subjectReports";
 /** The newest reports the staff queue is built from, as for lists. */
@@ -69,18 +72,25 @@ export interface Subject {
 
 /**
  * The subject as people see it now, or null when there is nothing there to report: a ranking that is
- * gone, of a list gone or out of the feed; a person with no list (with their name on it) and no ranking;
+ * gone, of a list gone or out of the feed, with no cards behind a shared link either (a link outlives a
+ * list its author withdrew); a person with no list (with their name on it) and no ranking;
  * a face nobody is shown.
  */
 export async function resolveSubject(target: SubjectTarget): Promise<Subject | null> {
   const db = getFirestore();
   const subject = subjectOf(target);
   if (target.kind === "ranking") {
-    const [list, ranking] = await db.getAll(
+    const [list, ranking, shared] = await db.getAll(
       db.collection("publishedLists").doc(target.listId),
       db.collection("rankings").doc(rankingIdOf(target.listId, target.uid)),
+      db.collection(SHARED_CARDS).doc(sharedCardsId(target.listId, target.uid)),
     );
-    if (!list.exists || list.get("underReview") === true || !ranking.exists || ranking.get("uid") !== target.uid) return null;
+    if (list.exists && list.get("underReview") === true) return null;
+    if (!list.exists || !ranking.exists || ranking.get("uid") !== target.uid) {
+      if (!shared.exists || shared.get("uid") !== target.uid) return null;
+      const known = await shownAs(target.uid);
+      return { subject, listId: target.listId, uid: target.uid, name: known?.name ?? "", photoUrl: known?.photoUrl ?? null };
+    }
     return { subject, listId: target.listId, uid: target.uid, name: stringOr(ranking.get("authorName"), ""), photoUrl: stringOr(ranking.get("authorPhotoUrl"), null) };
   }
   const shown = await shownAs(target.uid);
@@ -121,6 +131,7 @@ export async function fileSubjectReport(
   body: unknown,
   tools: FilingTools,
   nowMs: number = Date.now(),
+  linkCode: string | null = null,
 ): Promise<void> {
   const source = (body ?? {}) as Record<string, unknown>;
   const reason = REPORT_REASONS.find((known) => known === source.reason);
@@ -149,6 +160,7 @@ export async function fileSubjectReport(
     subjectUid: subject.uid,
     subjectName: subject.name,
     subjectPhotoUrl: subject.photoUrl,
+    ...(linkCode === null ? {} : { linkCode }),
     reporterUid: reporter.uid,
     weighs: await tools.weighs(),
     reason,
@@ -175,8 +187,12 @@ export interface QueuedSubject {
   notes: string[];
   reportCount: number;
   newestAtMs: number;
-  /** A ranking gone since (withdrawn by its reader or with its list): only its reports are left. */
+  /** A ranking gone since (withdrawn by its reader or with its list), and no shared cards either: only its reports are left. */
   gone: boolean;
+  /** For `ranking`: the shared link it was reported from (`/r/{linkCode}` on the site). */
+  linkCode?: string;
+  /** For `ranking`: the person's own cards their links to the list show now; absent when there are none. */
+  sharedCards?: { title: string; imageUrl: string | null }[];
 }
 
 /** The newest reports grouped by subject, newest first. */
@@ -206,14 +222,25 @@ export async function readSubjectQueue(): Promise<QueuedSubject[]> {
       reportCount: newest.length,
       newestAtMs: millisOf(first.get("updatedAt") ?? first.get("createdAt")),
       gone: false,
+      ...linkOf(newest),
     });
   }
   const rankings = rows.filter((row) => row.target.kind === "ranking");
   if (rankings.length > 0) {
     const docs = await db.getAll(...rankings.map((row) => db.collection("rankings").doc(rankingIdOf(row.listId as string, row.uid))));
-    docs.forEach((doc, at) => (rankings[at].gone = !doc.exists));
+    const shared = await db.getAll(...rankings.map((row) => db.collection(SHARED_CARDS).doc(sharedCardsId(row.listId as string, row.uid))));
+    docs.forEach((doc, at) => {
+      const cards = sharedCardsWire(shared[at].get("addedCards")).map(({ title, imageUrl }) => ({ title, imageUrl }));
+      rankings[at].gone = !doc.exists && !shared[at].exists;
+      if (cards.length > 0) rankings[at].sharedCards = cards;
+    });
   }
   return rows.sort((a, b) => b.newestAtMs - a.newestAtMs);
+}
+
+function linkOf(newest: readonly FirebaseFirestore.QueryDocumentSnapshot[]): { linkCode?: string } {
+  const code = newest.map((doc) => doc.get("linkCode")).find((one): one is string => typeof one === "string");
+  return code === undefined ? {} : { linkCode: code };
 }
 
 function targetOf(kind: unknown, listId: unknown, uid: unknown): SubjectTarget | null {
@@ -230,7 +257,7 @@ function millisOf(value: unknown): number {
 export interface SettlingTools {
   roleOf(): Promise<"owner" | "moderator" | null>;
   refusedAsStaffTarget(role: "owner" | "moderator", uid: string): Promise<boolean>;
-  /** Withdraws [uid]'s ranking of [listId] as its reader would. */
+  /** Withdraws [uid]'s ranking of [listId] as its reader would, and the cards their links to it show. */
   removeRanking(listId: string, uid: string): Promise<void>;
   /** Takes [url] off everything [uid] is shown on, and deletes it when it is their uploaded photo. */
   takeDownFace(uid: string, url: string): Promise<void>;

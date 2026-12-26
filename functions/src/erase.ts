@@ -18,6 +18,7 @@ import { finishUnpublishing, realUnpublishingTools, UNPUBLISHINGS } from "./unpu
 import { PUSH_TOKENS } from "./pushTokens";
 import { SEARCH_WAITS } from "./searchWaits";
 import { PUSH_SENDS } from "./ownerPush";
+import { removeSharedCardsWhere, SHARED_CARDS, sharedFolderOf } from "./sharedCards";
 
 const ACCOUNTS = "accounts";
 const PUBLISHED = "publishedLists";
@@ -103,11 +104,12 @@ export const COUNTED_FOLLOWS: readonly {
 
 /**
  * Where other people keep copies of a list's pictures: lists made from it,
- * and the cards readers added to their rankings, each in its own folder.
+ * and the cards readers added to their rankings and shared links, each in its own folder.
  */
-const COPY_HOLDERS: readonly { collection: string; items: "items" | "addedCards"; folderOf: (id: string) => string }[] = [
-  { collection: PUBLISHED, items: "items", folderOf: (id) => id },
-  { collection: RANKINGS, items: "addedCards", folderOf: rankingFolderOf },
+const COPY_HOLDERS: readonly { collection: string; items: "items" | "addedCards"; folderOf: (doc: FirebaseFirestore.DocumentSnapshot) => string }[] = [
+  { collection: PUBLISHED, items: "items", folderOf: (doc) => doc.id },
+  { collection: RANKINGS, items: "addedCards", folderOf: (doc) => rankingFolderOf(doc.id) },
+  { collection: SHARED_CARDS, items: "addedCards", folderOf: (doc) => sharedFolderOf(doc.get("folder")) ?? doc.id },
 ];
 
 /**
@@ -166,6 +168,8 @@ export async function eraseAccount(uid: string): Promise<void> {
   const ranked = await db.collection(RANKINGS).where("uid", "==", uid).select().get();
   for (const doc of ranked.docs) await discardRankingFolder(doc.id);
   await removeLikesWhere("rankedBy", uid);
+  // The cards of their own their shared links show, with their pictures (src/sharedCards.ts); the site keeps the links, nameless.
+  await removeSharedCardsWhere("uid", uid, "erased");
   for (const follows of COUNTED_FOLLOWS) {
     await removeCounted(follows, uid);
   }
@@ -234,7 +238,7 @@ async function dropPhotoCopiesOf(listId: string): Promise<string[]> {
   for (const holder of COPY_HOLDERS) {
     const copies = await db.collection(holder.collection).where("picturesFrom", "array-contains", listId).get();
     for (const copy of copies.docs) {
-      const folderId = holder.folderOf(copy.id);
+      const folderId = holder.folderOf(copy);
       await db.runTransaction(async (transaction) => {
         const fresh = await transaction.get(copy.ref);
         if (!fresh.exists) return;

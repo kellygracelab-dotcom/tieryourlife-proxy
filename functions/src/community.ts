@@ -197,6 +197,7 @@ import {
   type RankingKey,
 } from "./rankingLikes";
 import { discardRankingRemains } from "./rankingRemains";
+import { newSharedFolder, ownerOfLink, removeSharedCards, removeSharedCardsWhere, SHARED_CARDS, SHARED_CARDS_PATH, sharedCardsId, sharedCardsRefusal, sharedCardsWire, sharedFolderOf, sharedKeys, type SharedRefusal } from "./sharedCards";
 import {
   ACTIVITY_WINDOW_MS,
   answerFor,
@@ -984,6 +985,9 @@ export const lists = onRequest(
       }
       if (segments[1] === RANKINGS_PATH && segments[0]) {
         return await routeRankings(request.method, segments[0], segments.slice(2), query, request.body, response, identity);
+      }
+      if (segments[1] === SHARED_CARDS_PATH && segments[0]) {
+        return await routeSharedCards(request.method, segments[0], segments.slice(2), request.body, response, identity);
       }
       if (segments[0] === "classify" && segments.length === 1 && request.method === "POST") {
         return await classifyPublication(response, identity, request.body);
@@ -1831,7 +1835,7 @@ export function movesLists(method: string, segments: readonly string[], verb: st
   if (segments[0] === PUSH_PATH || segments[0] === SEARCH_WAIT_PATH || (segments[0] === ADMIN_PATH && [ADMIN_PUSH_PATH, FEED_TOP_PATH, ADMIN_SEARCH_WAITS_PATH, "marks", "kept-out", "list-stats", "popular", "picture-checks"].includes(segments[1] ?? ""))) return false;
   if ([TOPICS_PATH, EDITORIAL_PATH, SECTIONS_PATH, ADMIN_PATH].includes(segments[0] ?? "")) return true;
   if (segments.length > 0 && [PICTURES_PATH, SEARCH_MISSES_PATH, MODERATORS_PATH, BANS_PATH, "classify"].includes(segments[0]!)) return false;
-  if (segments[1] === RANKINGS_PATH || aboutAPerson || verb === "taken") return false;
+  if (segments[1] === RANKINGS_PATH || segments[1] === SHARED_CARDS_PATH || aboutAPerson || verb === "taken") return false;
   return method === "POST" || method === "PUT" || method === "DELETE";
 }
 
@@ -3326,7 +3330,11 @@ async function settleReports(
   }
   await batch.commit();
   if (banned !== null) await replaceKeptBans(banned.uid, banned.ban);
-  if (takeDown) await takeDownPictures(listId, realTakedownPictureTools(discardCopiesOf));
+  if (takeDown) {
+    await takeDownPictures(listId, realTakedownPictureTools(discardCopiesOf));
+    // The site shows no link to a list taken down, and never will: the cards people added for theirs go.
+    await removeSharedCardsWhere("listId", listId, "takedown");
+  }
 
   response.status(204).send();
 }
@@ -4757,6 +4765,109 @@ async function putMyRanking(response: Response, identity: Identity, listId: stri
   response.status(200).json({ ...toRanking(fresh.data() as StoredRanking, { mine: true, likedByMe: false }), created: result.created });
 }
 
+/**
+ * The cards of their own a reader's shared link shows (src/sharedCards.ts): `PUT` keeps them, one set for a
+ * person and a list, `DELETE` takes them away. Nothing else reads them here; the site's function does.
+ */
+async function routeSharedCards(method: string, listId: string, rest: string[], body: unknown, response: Response, identity: Identity): Promise<void> {
+  if (rest.length === 1 && rest[0] === "mine" && readTakenFrom(listId) !== null) {
+    if (method === "PUT") return await putSharedCards(response, identity, listId, body);
+    if (method === "DELETE") {
+      await removeSharedCards(listId, identity.uid, "withdrawn");
+      return void response.status(204).send();
+    }
+  }
+  response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
+}
+
+function refuseSharedCards(response: Response, refused: SharedRefusal, ban: Ban | null): void {
+  if (refused === "banned") return void response.status(403).json({ error: "You cannot share cards at the moment", ...noticeFor(ban as Ban) });
+  if (refused === "not_signed_in") return void response.status(403).json({ error: "Sign in to share your own cards", code: "NOT_SIGNED_IN" });
+  response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+}
+
+type SharedOutcome = "saved" | "again" | "erased" | "too_large" | SharedRefusal;
+
+/** How often a write starts over when the set it began from was removed or replaced elsewhere meanwhile. */
+const SHARED_CARDS_TRIES = 3;
+
+/**
+ * The cards read, checked and their pictures copied as a ranking's added cards are, then written in place of
+ * the person's earlier ones for the list. The pictures are copied before the write, into the folder the
+ * earlier set names; if that set is gone by then its files are too, so the whole is done again.
+ */
+async function putSharedCards(response: Response, identity: Identity, listId: string, body: unknown): Promise<void> {
+  const db = getFirestore();
+  const list = db.collection(PUBLISHED).doc(listId);
+  const kept = db.collection(SHARED_CARDS).doc(sharedCardsId(listId, identity.uid));
+  const [ban, before] = await Promise.all([identity.isAnonymous ? null : readBan(identity), list.get()]);
+  const caller = { isAnonymous: identity.isAnonymous, banned: isBanned(ban, Date.now()) };
+  const standing = (doc: FirebaseFirestore.DocumentSnapshot) => (doc.exists ? { underReview: doc.get("underReview") === true } : null);
+  const first = sharedCardsRefusal(caller, standing(before));
+  if (first !== null) return refuseSharedCards(response, first, ban);
+
+  const sent = (body as { addedCards?: unknown } | null)?.addedCards;
+  const keys = sharedKeys(sent);
+  const added = addedCardsBody(sent);
+  if (keys === null || !added.ok || added.body === null) return invalidRanking(response, "addedCards");
+  const tools = realOutsideTools(identity.uid);
+
+  for (let attempt = 0; attempt < SHARED_CARDS_TRIES; attempt++) {
+    // Read again each time: copying writes the found credits and addresses into it.
+    const decision = decidePublish({ body: added.body, isAnonymous: false, listsAlreadyPublished: 0, uploaderUid: identity.uid });
+    if (!decision.ok) return invalidRanking(response, "addedCards");
+    const earlier = await kept.get();
+    const earlierFolder = sharedFolderOf(earlier.get("folder"));
+    const folder = earlierFolder ?? newSharedFolder();
+    const pictures = await addedPictures(identity, folder, decision.draft, earlierFolder === null ? undefined : earlier.get("addedCards"), tools);
+    if (!pictures.ok) return void response.status(pictures.status).json(pictures.body);
+    // The e2e has the account erased here, after its sign-in was checked, as another phone could.
+    if (isDemoEmulator() && pictures.cards.some((card) => card.title.includes(E2E_ERASED_DURING_WRITE))) await markErased(identity.uid);
+
+    const addedCards = pictures.cards.map((card, at) => ({ key: keys[at], ...card }));
+    let shownBefore: string[] = [];
+    let revision = 0;
+    let outcome: SharedOutcome = "again";
+    await removeUnlessWritten(pictures.saved, (path) => tools.remove(path), async () => {
+      outcome = await db.runTransaction(async (transaction): Promise<SharedOutcome> => {
+        // An erasure that began since the sign-in was checked: nothing of this account is written now.
+        if (await erasedWithin(transaction, identity.uid)) return "erased";
+        const [source, now] = await Promise.all([transaction.get(list), transaction.get(kept)]);
+        const refused = sharedCardsRefusal(caller, standing(source));
+        if (refused !== null) return refused;
+        if (sharedFolderOf(now.get("folder")) !== earlierFolder) return "again";
+        const revisionBefore = Number(now.get("revision") ?? 0);
+        revision = (Number.isSafeInteger(revisionBefore) ? revisionBefore : 0) + 1;
+        const stored = { uid: identity.uid, listId, folder, addedCards, picturesFrom: pictures.picturesFrom, revision, updatedAt: FieldValue.serverTimestamp() };
+        if (!snapshotFits(stored)) return "too_large";
+        shownBefore = addedCardUrls(now.get("addedCards"));
+        transaction.set(kept, stored);
+        return "saved";
+      });
+      return outcome === "saved" ? outcome : null;
+    });
+
+    const result = outcome as SharedOutcome;
+    switch (result) {
+      case "again":
+        continue;
+      case "erased":
+        return void response.status(401).json(ACCOUNT_ERASED_BODY);
+      case "too_large":
+        return invalidRanking(response, "addedCards");
+      case "saved":
+        await retireUnusedPublished(folder, publishedNamesIn(folder, addedCards.map((card) => card.imageUrl)), publishedNamesIn(folder, shownBefore));
+        return void response.status(200).json({ id: kept.id, revision, addedCards: sharedCardsWire(addedCards) });
+      case "not_signed_in":
+      case "banned":
+      case "missing":
+        return refuseSharedCards(response, result, ban);
+    }
+  }
+  response.setHeader("Retry-After", "2");
+  response.status(503).json({ error: "Saved from two places at once", code: "UNAVAILABLE" });
+}
+
 /** The picture addresses stored added cards show. */
 function addedCardUrls(stored: unknown): string[] {
   return (Array.isArray(stored) ? stored : []).flatMap((card) => {
@@ -4784,6 +4895,9 @@ async function addedPictures(identity: Identity, folderId: string, draft: Publis
   const previousPictures = { items: addedCardUrls(previousCards).map((imageUrl) => ({ imageUrl })), coverImageUrl: null, previewImages: [] };
   const outsideUrls = outsideAddressesIn(settle(draft, new Map()), folderId, tools.bucket);
   const committed = committedOutsideCopies(previousPictures, outsideUrls, folder, tools.bucket);
+  // The reader's own photographs the earlier version shows are not looked at and copied again (26.12.2026).
+  const wantedOwn = picturesWanted(draft);
+  const committedOwn = committedOwnCopies(folderId, wantedOwn, addedCardUrls(previousCards), tools.bucket);
 
   const before = attributionsByPicture(previousCards);
   const cards: CardPicture[] = draft.items.map((item) => {
@@ -4823,7 +4937,7 @@ async function addedPictures(identity: Identity, folderId: string, draft: Publis
   const saved = [...outside.saved, ...catalogue.saved];
   const copies = { nameSuffix, onSaved: (path: string) => { saved.push(path); } };
   try {
-    const outcomes = await copyForPublication(identity.uid, folderId, picturesWanted(draft), undefined, { ...copies, charge: (looks) => chargeVision(identity.uid, "pictures", looks) });
+    const outcomes = await copyForPublication(identity.uid, folderId, wantedOwn, undefined, { ...copies, committed: committedOwn, charge: (looks) => chargeVision(identity.uid, "pictures", looks) });
     const refused = outcomes.find((one): one is Extract<typeof one, { ok: false }> => !one.ok && one.because !== "missing");
     if (refused) {
       await removeAll(saved);
@@ -5060,10 +5174,14 @@ async function removeRanking(listId: string, uid: string): Promise<void> {
 
 /**
  * `POST /lists/report` `{target, reason, note?}` (since 03.12.2026, Codex audit PX11): a list, as
- * `POST /lists/{id}/report`, or a ranking, an author or a face (src/subjectReports.ts).
+ * `POST /lists/{id}/report`, or a ranking, an author or a face (src/subjectReports.ts). Since 26.12.2026
+ * also `{kind: "link", code}`: the cards of their own a shared link shows; whose link it is is not told.
  */
 export async function reportAnything(response: Response, identity: Identity, body: unknown): Promise<void> {
-  const target = readTarget((body as { target?: unknown } | null)?.target);
+  const raw = (body as { target?: { kind?: unknown; code?: unknown } | null } | null)?.target;
+  const link = raw?.kind === "link" ? await ownerOfLink(raw.code) : null;
+  if (raw?.kind === "link" && link === null) return void response.status(404).json({ error: "Nothing to report there", code: "NOT_FOUND" });
+  const target = link !== null ? ({ kind: "ranking", listId: link.listId, uid: link.uid } as const) : readTarget(raw);
   if (target === null) return void response.status(400).json({ error: "What is reported?", code: "INVALID", detail: "target" });
   if (target.kind === "list") return report(response, identity, target.listId, body);
   return fileSubjectReport(response, identity, target, body, {
@@ -5071,14 +5189,17 @@ export async function reportAnything(response: Response, identity: Identity, bod
     refusedAsStaffTarget: (role, uid) => refusedAsStaffTarget(response, role, uid),
     weighs: () => weighsNow(identity),
     dailyLimit: identity.isAnonymous ? GUEST_REPORTS_PER_DAY : REPORTS_PER_DAY,
-  });
+  }, Date.now(), link?.code ?? null);
 }
 
 function settlingTools(response: Response, identity: Identity) {
   return {
     roleOf: () => roleOf(identity),
     refusedAsStaffTarget: (role: Role, uid: string) => refusedAsStaffTarget(response, role, uid),
-    removeRanking,
+    removeRanking: async (listId: string, uid: string) => {
+      await removeRanking(listId, uid);
+      await removeSharedCards(listId, uid, "takedown");
+    },
     takeDownFace,
   };
 }
@@ -5300,12 +5421,20 @@ async function withTheirSources(listIds: string[]): Promise<string[]> {
 }
 
 async function discardCopiesOf(listId: string): Promise<string[]> {
-  const [copies, waiting] = await Promise.all([
+  const [copies, ranked, shared, waiting] = await Promise.all([
     getFirestore().collection(PUBLISHED).where("picturesFrom", "array-contains", listId).get(),
+    // The cards readers added to their rankings and shared links hold copies too (26.12.2026).
+    getFirestore().collection(RANKINGS).where("picturesFrom", "array-contains", listId).select().get(),
+    getFirestore().collection(SHARED_CARDS).where("picturesFrom", "array-contains", listId).select("folder").get(),
     // Updates waiting for staff hold copies in their list's folder too (src/updateReview.ts).
     getFirestore().collection(PENDING_UPDATES).where("list.picturesFrom", "array-contains", listId).get(),
   ]);
-  return discardCopiesIn([...new Set([...copies.docs, ...waiting.docs].map((copy) => copy.id))], listId);
+  const folders = [
+    ...[...copies.docs, ...waiting.docs].map((copy) => copy.id),
+    ...ranked.docs.map((copy) => rankingFolderOf(copy.id)),
+    ...shared.docs.flatMap((copy) => sharedFolderOf(copy.get("folder")) ?? []),
+  ];
+  return discardCopiesIn([...new Set(folders)], listId);
 }
 
 async function unpublish(response: Response, identity: Identity, id: string, byline: Byline = bylineOf(identity)): Promise<void> {
