@@ -1385,6 +1385,77 @@ describe("the proxy under the demo emulators", () => {
     assert.deepEqual([replaced.status, replaced.body.revision], [200, 5]);
   });
 
+  it("sets a house list's levels alone: begun rankings, published ones, the cards and updatedAt stay", async () => {
+    const owner = await ownerToken();
+    const db = getFirestore(initializeApp({ projectId: PROJECT }, "smoke-tiers"));
+    const tiers = [TIER, { ...TIER, label: "A" }];
+    const items = ["Apple", "Pear", "Plum", "Fig"].map((title) => ({ title, tierIndex: null }));
+    const body = { title: "Levels house smoke", category: "film_tv", tiers, items };
+    const published = await call(owner, "POST", "/lists/editorial", body);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const id = String(published.body.id);
+    const ref = db.collection("publishedLists").doc(id);
+    const jobs = async () => (await db.collection("pictureWarmJobs").where("listId", "==", id).get()).size;
+    const listed = async () => (await call(owner, "GET", `/lists/${id}`)).body as Record<string, unknown> & { updatedAt: number; items: { title: string; tierIndex: number | null }[] };
+    const before = await listed();
+    const [stored, warmed] = [(await ref.get()).data()!, await jobs()];
+    const levels = (body: unknown, who = owner, list = id) => call(who, "PUT", `/lists/editorial/${list}/tiers`, body);
+    const asked = { updatedAt: before.updatedAt, itemCount: 4, tiers: [1, null, 0, 1] };
+
+    // One reader has begun the list with a game, another has published a ranking of it.
+    const [begun, ranked] = [await newAuthor("tiers-begun"), await newAuthor("tiers-ranked")];
+    const play = { kind: "smart", count: 2, seed: 5, refine: false, ids: ["1", "3"], history: [[0, 1, 0]], round: 1, startedAt: Date.now() - 1000, tiers: 2, scope: ["pool"] };
+    const work = { listVersion: before.updatedAt, itemCount: 4, tierCount: 2, title: body.title, picture: null, pictures: [], category: "film_tv", rows: [[2], [0]], basedOn: null, changedAt: Date.now(), play };
+    assert.equal((await call(begun, "PUT", `/boards/started/${id}`, work)).status, 200);
+    const mine = { version: before.updatedAt, tierLabels: ["S", "A"], rows: [[3, 0], [1]] };
+    assert.equal((await call(ranked, "PUT", `/lists/${id}/rankings/mine`, mine)).status, 200);
+    const theirs = async () => JSON.stringify([
+      (await call(begun, "GET", `/boards/started/${id}`)).body,
+      ((await call(ranked, "GET", `/lists/${id}/rankings`)).body.rankings as unknown[]),
+    ]);
+    const work0 = await theirs();
+
+    // Staff only, a house list only, and only as the list now is.
+    assert.equal((await levels(asked, ranked)).status, 403);
+    const own = await call(ranked, "POST", "/lists", { ...body, title: "Levels of a person" });
+    assert.equal(own.status, 201, JSON.stringify(own.body));
+    assert.deepEqual((await levels(asked, owner, String(own.body.id))).body.code, "NOT_HOUSE_LIST");
+    assert.equal((await levels(asked, owner, "no-such-list")).status, 404);
+    assert.deepEqual((await levels({ ...asked, tiers: [0, 1] })).body.detail, "tiers: one per card");
+    assert.deepEqual((await levels({ ...asked, tiers: [0, 1, 2, null] })).body.detail, "tiers[2]: the list has 2");
+    const stale = await levels({ ...asked, updatedAt: before.updatedAt - 1 });
+    assert.deepEqual([stale.status, stale.body.code, stale.body.updatedAt], [409, "LIST_CHANGED", before.updatedAt]);
+    const tried = await levels({ ...asked, dryRun: true });
+    assert.deepEqual([tried.status, tried.body.written, tried.body.changed, tried.body.tierCounts], [200, false, 3, [1, 2, 1]]);
+    assert.deepEqual((await ref.get()).data(), { ...stored, rankingCount: 1 });
+
+    const done = await levels(asked);
+    assert.deepEqual(done, { status: 200, body: { id, written: true, changed: 3, updatedAt: before.updatedAt, itemCount: 4, revision: 2, tierCounts: [1, 2, 1], previous: [null, null, null, null] } });
+    const after = await listed();
+    assert.deepEqual(after.items.map((item) => item.tierIndex), asked.tiers);
+    // The whole list as stored is the same but for the levels, their counts and the revision.
+    const unlevelled = (await ref.get()).data()!;
+    assert.deepEqual(
+      { ...unlevelled, items: (unlevelled.items as object[]).map((item) => ({ ...item, tierIndex: null })) },
+      { ...stored, rankingCount: 1, revision: 2, tierCounts: [1, 2, 1] },
+    );
+    assert.deepEqual([after.updatedAt, after.collageUrl, await jobs()], [before.updatedAt, before.collageUrl, warmed]);
+
+    // What readers had begun or published is as it was, and still fits the list: its version is the list's.
+    assert.equal(await theirs(), work0);
+    assert.equal((await call(ranked, "PUT", `/lists/${id}/rankings/mine`, { ...mine, rows: [[0], [1, 3]] })).status, 200);
+    // The house's board from before the levels does not write over them.
+    assert.equal((await call(owner, "PUT", `/lists/editorial/${id}`, { ...body, title: "Levels, old copy", baseRevision: 1 })).body.code, "LIST_CHANGED");
+
+    // The same again writes nothing; the answer sent back restores the list; null takes every level off.
+    assert.deepEqual([(await levels(asked)).body.written, (await listed()).revision], [false, 2]);
+    assert.deepEqual((await levels({ ...asked, tiers: done.body.previous })).body.previous, asked.tiers);
+    assert.deepEqual((await listed()).items.map((item) => item.tierIndex), [null, null, null, null]);
+    assert.equal((await levels(asked)).body.written, true);
+    const cleared = await levels({ ...asked, tiers: null });
+    assert.deepEqual([cleared.body.changed, cleared.body.tierCounts, cleared.body.previous], [3, [0, 0, 4], asked.tiers]);
+  });
+
   it("answers every catalogue empty, with no keys", async () => {
     for (const path of ["/tmdb/3/search/multi?query=alien", "/tmdb/tmdb/3/search/multi?query=alien"]) {
       assert.deepEqual(await call(token, "GET", path), { status: 200, body: { page: 1, results: [], total_pages: 0, total_results: 0 } });

@@ -96,6 +96,7 @@ import {
   type StaffRole,
   type Translations,
 } from "./editorial";
+import { decideTiers, readTiersRequest } from "./editorialTiers";
 import { FRESH_DAYS, FRESH_PAGES, FRESH_READ, freshEligible, freshRow } from "./freshRow";
 import { matchPeople, MIN_QUERY_LENGTH, personOf, type Person } from "./people";
 import {
@@ -424,6 +425,7 @@ const ADMIN_SEARCH_WAITS_PATH = "search-waits";
 const EDITORIAL_PATH = "editorial";
 const TRANSLATIONS_PATH = "translations";
 const COVER_PATH = "cover";
+const TIERS_PATH = "tiers";
 const SEARCH_MISSES_PATH = "search-misses";
 /** `POST /lists/stats` (a client's usage batch) and `GET /lists/admin/stats` (the owner's screen). */
 const STATS_PATH = "stats";
@@ -7363,6 +7365,9 @@ async function routeEditorial(
   if (extra === COVER_PATH && method === "PUT" && id !== "" && rest.length === 2) {
     return await putStaffCover(response, identity, id, body, access.speaker);
   }
+  if (extra === TIERS_PATH && method === "PUT" && id !== "" && rest.length === 2) {
+    return await putHouseTiers(response, identity, id, body, access.speaker);
+  }
   response.status(404).json({ error: "No such route", code: "NOT_FOUND" });
 }
 
@@ -7411,6 +7416,57 @@ async function putTranslations(response: Response, identity: Identity, id: strin
     return;
   }
   response.status(200).json({ id, translations: outcome.translations, dropped: outcome.dropped });
+}
+
+/**
+ * `PUT /lists/editorial/{id}/tiers` (26.12.2026, `src/editorialTiers.ts`): which tier each card of a house
+ * list is in, and nothing else. `updatedAt` stays, so begun rankings and games still fit the list and it
+ * does not rise in the feed; the revision is the content's, so an older copy of the list cannot be saved
+ * over the levels. Answers the levels it found, which sent back restore them.
+ */
+async function putHouseTiers(response: Response, identity: Identity, id: string, body: unknown, speaker: StaffRole): Promise<void> {
+  const read = readTiersRequest(body);
+  if (!read.ok) return void response.status(400).json({ error: "Levels not as expected", code: "INVALID", detail: read.detail });
+  const { request } = read;
+  const db = getFirestore();
+  const ref = db.collection(PUBLISHED).doc(id);
+  const outcome = await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(ref);
+    const list = doc.data() as StoredList | undefined;
+    if (list === undefined) return { kind: "gone" } as const;
+    if (list.authorUid !== EDITORIAL_UID) return { kind: "notHouse" } as const;
+    const updatedAt = list.updatedAt?.toMillis() ?? null;
+    const revision = revisionOf(list);
+    const decision = decideTiers({ updatedAt, tierCount: list.tiers.length, items: list.items }, request);
+    if (decision.kind === "changed") return { ...decision, updatedAt, itemCount: list.items.length, revision };
+    if (decision.kind === "invalid") return decision;
+    const { items, previous, tiers, changed } = decision;
+    const tierCounts = tierCountsOf(list.tiers.length, items);
+    const written = !request.dryRun && changed > 0;
+    if (written) {
+      transaction.update(ref, { items, tierCounts, revision: revision + 1, ...contentWritten() });
+      auditInTransaction(transaction, auditEntry(identity.uid, speaker, "list.editorial_tiers", `${PUBLISHED}/${id}`, { tiers: previous }, { tiers }));
+    }
+    return { kind: "ok", answer: { id, written, changed, updatedAt, itemCount: items.length, revision: written ? revision + 1 : revision, tierCounts, previous } } as const;
+  });
+  switch (outcome.kind) {
+    case "gone":
+      return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+    case "notHouse":
+      return void response.status(409).json({ error: "Only a house list's levels are the house's", code: "NOT_HOUSE_LIST" });
+    case "changed":
+      return void response.status(409).json({
+        error: "The list has changed since",
+        code: "LIST_CHANGED",
+        updatedAt: outcome.updatedAt,
+        itemCount: outcome.itemCount,
+        revision: outcome.revision,
+      });
+    case "invalid":
+      return void response.status(400).json({ error: "Levels not as expected", code: "INVALID", detail: outcome.detail });
+    case "ok":
+      return void response.status(200).json(outcome.answer);
+  }
 }
 
 /**
