@@ -418,8 +418,8 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     const kept = await call(six.token, "POST", "/lists/pictures/keep", { url: "https://example.invalid/shared-photo.png" });
     assert.equal(kept.status, 200, JSON.stringify(kept));
     const addedCards = [
-      { key: "lion", title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT },
-      { key: "own", title: "My own", pictureId: kept.body.pictureId },
+      { key: "tmdb:603", title: "Lion", imageUrl: PHOTO, credit: PHOTO_CREDIT },
+      { key: "web:9f1c", title: "My own", pictureId: kept.body.pictureId },
       { key: "word", title: "Only a word" },
     ];
     const guestAnswer = await call(guest, "PUT", at, { addedCards });
@@ -435,7 +435,7 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     const saved = await call(six.token, "PUT", at, { addedCards });
     assert.equal(saved.status, 200, JSON.stringify(saved));
     const cards = saved.body.addedCards as { key: string; title: string; imageUrl: string | null }[];
-    assert.deepEqual([saved.body.id, saved.body.revision, cards.map((card) => card.key)], [doc.id, 1, ["lion", "own", "word"]]);
+    assert.deepEqual([saved.body.id, saved.body.revision, cards.map((card) => card.key)], [doc.id, 1, ["tmdb:603", "web:9f1c", "word"]]);
     const stored = (await doc.get()).data()!;
     const folder = String(stored.folder);
     assert.match(folder, /^shared-[0-9a-f]{32}$/);
@@ -451,7 +451,7 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
     assert.deepEqual(await filesIn(folder, cards[0].imageUrl!), files);
     // A card taken out: its copy is retired, the other keeps its key.
     const fewer = await call(six.token, "PUT", at, { addedCards: [{ ...cards[0] }] });
-    assert.deepEqual([fewer.status, (fewer.body.addedCards as typeof cards).map((card) => card.key)], [200, ["lion"]], JSON.stringify(fewer));
+    assert.deepEqual([fewer.status, (fewer.body.addedCards as typeof cards).map((card) => card.key)], [200, ["tmdb:603"]], JSON.stringify(fewer));
     assert.equal((await retiredIn(folder, cards[0].imageUrl!)).length, 1);
 
     // Reported by the link's code, taken down by staff with its copies.

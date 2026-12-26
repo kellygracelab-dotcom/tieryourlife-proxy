@@ -14,9 +14,14 @@ const FOLDER = `shared-${"0123456789abcdef".repeat(2)}`;
 describe("what a shared link's own cards are", () => {
   it("each card has a key of its own, one to fifty of them", () => {
     assert.deepEqual(sharedKeys([{ key: "a" }, { key: "B-2_c" }]), ["a", "B-2_c"]);
-    for (const wrong of [undefined, null, {}, [], [{}], [null], [{ key: "" }], [{ key: "a b" }], [{ key: 1 }], [{ key: "x".repeat(65) }], [{ key: "a" }, { key: "a" }], Array.from({ length: 51 }, (_, at) => ({ key: `k${at}` }))]) {
+    for (const wrong of [undefined, null, {}, [], [{}], [null], [{ key: "" }], [{ key: " a" }], [{ key: 1 }], [{ key: "x".repeat(101) }], [{ key: "a" }, { key: "a" }], Array.from({ length: 51 }, (_, at) => ({ key: `k${at}` }))]) {
       assert.equal(sharedKeys(wrong), null, JSON.stringify(wrong)?.slice(0, 60));
     }
+  });
+
+  it("takes the uid of any card a board holds: a search's, a photograph's", () => {
+    const uids = ["tmdb:603", "web:1f2e", "igdb:119133", "wikidata:Q42", "steam:620", "anilist:21", "0b9d1c1e-52c4-4b0e-9a55-6f0c5a3c2d11", "x".repeat(100)];
+    assert.deepEqual(sharedKeys(uids.map((key) => ({ key }))), uids);
   });
 
   it("an account free to publish, on a list everybody sees", () => {
