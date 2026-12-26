@@ -11,11 +11,14 @@
  *
  * The site reads the document at every opening instead of keeping the cards, so what goes from here (the
  * person's own DELETE, their account's erasure, staff after a report, the list's takedown) is gone there.
+ * When a person's last link to a list goes, the site's function deletes the document itself, and the
+ * `sharedCardsGone` trigger (src/sharedCardsJobs.ts) clears its pictures; `sweepSharedCards` finds what no link names.
  */
 import { randomBytes } from "node:crypto";
-import { getFirestore, type DocumentReference } from "firebase-admin/firestore";
+import { getFirestore, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
+import { pictureNameOf } from "./publishedPictures";
 import { rankingIdOf } from "./rankingLikes";
 import { MAX_ADDED_CARDS } from "./rankings";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
@@ -77,25 +80,73 @@ export function sharedCardsWire(stored: unknown): SharedCard[] {
   }));
 }
 
+type Leaving = "withdrawn" | "erased" | "takedown";
+
+/** A copy of a catalogue's or another site's picture, however many copies away; anything else is somebody's photograph. */
+const NOBODYS_OWN = /(?:^|-)w-[0-9a-f]{32}(?:_p_[0-9a-f-]{36})?$/;
+
+/**
+ * The pictures of a document that is gone. A folder that cannot be deleted now is kept for the retries. The
+ * site's CDN keeps its smaller copies for days, so a note has it cleared: at once for staff's takedown; with
+ * the hourly look for an erasure, and for a link its person ended when a photograph was among them. Clearing
+ * empties the whole CDN, so a link that showed only catalogue pictures leaves them to live out their days.
+ */
+export async function clearSharedFolder(data: Record<string, unknown> | undefined, reason: Leaving): Promise<void> {
+  const folder = sharedFolderOf(data?.folder);
+  if (folder === null) return;
+  const listId = String(data?.listId ?? "");
+  // Not being able to list them must not keep them: only the note is lost.
+  const paths = await publishedFilesOf(folder).catch(() => [] as string[]);
+  await deletePrefixesOrQueue([`published/${folder}/`], { listId, reason }, getStorage().bucket());
+  if (paths.length === 0 || (reason === "withdrawn" && paths.every((path) => NOBODYS_OWN.test(pictureNameOf(path))))) return;
+  await notePurge({ listId, reason, paths }, realPurgeNoteTools(), { now: reason === "takedown" });
+}
+
 /**
  * One document and its pictures, gone. The document first, so a write under way sees it is not there and
- * takes its own copies back. A folder that cannot be deleted now is kept for the retries. Staff's takedown
- * and an erasure have the site's CDN cleared of the pictures too; the person's own DELETE leaves them to
- * live out their days there, as a withdrawn ranking's do: clearing empties the whole CDN.
+ * takes its own copies back. Its deletion also starts `sharedCardsGone`, which finds the folder empty or
+ * finishes what a run stopped here left.
  */
-async function removeOne(ref: DocumentReference, reason: "withdrawn" | "erased" | "takedown"): Promise<void> {
-  const db = getFirestore();
-  const gone = await db.runTransaction(async (transaction) => {
+async function removeOne(ref: DocumentReference, reason: Leaving): Promise<void> {
+  const gone = await getFirestore().runTransaction(async (transaction) => {
     const doc = await transaction.get(ref);
-    if (!doc.exists) return null;
-    transaction.delete(ref);
-    return { folder: sharedFolderOf(doc.get("folder")), listId: String(doc.get("listId") ?? "") };
+    if (doc.exists) transaction.delete(ref);
+    return doc.data();
   });
-  if (gone === null || gone.folder === null) return;
-  // Not being able to list them must not keep them: only the note is lost.
-  const paths = reason === "withdrawn" ? [] : await publishedFilesOf(gone.folder).catch(() => []);
-  await deletePrefixesOrQueue([`published/${gone.folder}/`], { listId: gone.listId, reason }, getStorage().bucket());
-  if (paths.length > 0) await notePurge({ listId: gone.listId, reason, paths }, realPurgeNoteTools(), { now: reason === "takedown" });
+  await clearSharedFolder(gone, reason);
+}
+
+/** Cards nobody's link names are left alone this long: the link they were kept for may still be on its way. */
+export const UNLINKED_KEEP_MS = 24 * 60 * 60 * 1000;
+const CHECKED_AT_ONCE = 20;
+
+/**
+ * Cards no link shows, gone after a day (nightly, `sweepGuests`): the link was never kept after them, or it
+ * went while the site could not tell whether they were being kept for another. The site's links name them in
+ * `rankings/{code}.sharedCards.id`. Asked again in the transaction that deletes them.
+ */
+export async function sweepSharedCards(nowMs: number): Promise<{ looked: number; removed: number }> {
+  const db = getFirestore();
+  const before = Timestamp.fromMillis(nowMs - UNLINKED_KEEP_MS);
+  const linkTo = (id: string) => db.collection("rankings").where("sharedCards.id", "==", id).select().limit(1);
+  const old = await db.collection(SHARED_CARDS).where("updatedAt", "<", before).select().get();
+  let removed = 0;
+  for (let at = 0; at < old.docs.length; at += CHECKED_AT_ONCE) {
+    await Promise.all(old.docs.slice(at, at + CHECKED_AT_ONCE).map(async ({ ref, id }) => {
+      if (!(await linkTo(id).get()).empty) return;
+      const gone = await db.runTransaction(async (transaction) => {
+        const [doc, links] = await Promise.all([transaction.get(ref), transaction.get(linkTo(id))]);
+        const updatedAt = doc.get("updatedAt") as Timestamp | undefined;
+        if (!doc.exists || !links.empty || updatedAt === undefined || updatedAt.toMillis() >= before.toMillis()) return undefined;
+        transaction.delete(ref);
+        return doc.data();
+      });
+      if (gone === undefined) return;
+      removed += 1;
+      await clearSharedFolder(gone, "withdrawn");
+    }));
+  }
+  return { looked: old.docs.length, removed };
 }
 
 /** [uid]'s cards for links to [listId]; again, nothing is left to do. */

@@ -16,5 +16,6 @@ export { sweepSearch } from "./sweepSearch";
 export { houseFill } from "./houseFillJobs";
 export { publishAfter } from "./publishAfterJobs";
 export { warmPictures } from "./pictureWarmJobs";
+export { sharedCardsGone } from "./sharedCardsJobs";
 export { checkUpload } from "./checkUpload";
 export { adminSummary } from "./adminSummary";

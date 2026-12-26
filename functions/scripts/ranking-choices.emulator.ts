@@ -478,6 +478,17 @@ describe("rankings sheet: the author first, likes, added cards, withdrawal and e
       const last = String((await doc.get()).get("folder"));
       assert.equal((await call(six.token, "DELETE", "/boards/account")).status, 204);
       assert.deepEqual([(await doc.get()).exists, await filesIn(last, cards[0].imageUrl!)], [false, []]);
+
+      // The site's function deletes only the document, when its last link goes: the trigger clears the pictures.
+      const seven = await person("sheet-seven");
+      assert.equal((await call(seven.token, "PUT", at, { addedCards: [addedCards[0]] })).status, 200);
+      const left = db.collection("sharedCards").doc(`${list}_${seven.uid}`);
+      const orphaned = String((await left.get()).get("folder"));
+      assert.equal((await filesIn(orphaned, cards[0].imageUrl!)).length, 1);
+      await left.delete();
+      const until = Date.now() + 30_000;
+      while ((await filesIn(orphaned, cards[0].imageUrl!)).length > 0 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.deepEqual(await filesIn(orphaned, cards[0].imageUrl!), []);
     } finally {
       await db.collection("rankings").doc(code).delete();
     }

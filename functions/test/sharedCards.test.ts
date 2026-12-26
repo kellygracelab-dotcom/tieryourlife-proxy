@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import type { DocumentReference } from "firebase-admin/firestore";
+import { Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { install, type Fakes } from "./fakeFirebase";
 import { copyFolderOf, pictureDocOf, shownPictures } from "../src/pictureCopyUpkeep";
 import { addressOf, foreignCopyOf, sourcesInNames } from "../src/publishedPictures";
 import { contributesPublicly } from "../src/rulesConsent";
 import { movesLists } from "../src/community";
-import { newSharedFolder, ownerOfLink, removeSharedCards, removeSharedCardsWhere, SHARED_CARDS, sharedCardsRefusal, sharedCardsWire, sharedFolderOf, sharedKeys } from "../src/sharedCards";
+import { newSharedFolder, ownerOfLink, removeSharedCards, removeSharedCardsWhere, SHARED_CARDS, sweepSharedCards, UNLINKED_KEEP_MS, sharedCardsRefusal, sharedCardsWire, sharedFolderOf, sharedKeys } from "../src/sharedCards";
 
 const LIST = "AbCdEfGhIjKlMnOpQrSt";
 const FOLDER = `shared-${"0123456789abcdef".repeat(2)}`;
@@ -78,14 +78,37 @@ describe("taking a shared link's own cards away", () => {
     fakes.restore();
   });
 
-  it("the person's own DELETE takes the document and its folder, once, and clears no CDN", async () => {
+  it("the person's own DELETE takes the document and its folder, once; a photograph among them leaves a note for the CDN", async () => {
     seed(`${LIST}_me`, LIST, "me", FOLDER);
     fakes.files.push(`published/${FOLDER}/p1`);
     await removeSharedCards(LIST, "me", "withdrawn");
     await removeSharedCards(LIST, "me", "withdrawn");
     assert.equal(fakes.db.get(`${SHARED_CARDS}/${LIST}_me`), undefined);
     assert.equal(fakes.log.filter((line) => line === `deleteFiles published/${FOLDER}/`).length, 1);
+    assert.deepEqual(notes(), [["withdrawn", [`published/${FOLDER}/p1`]]]);
+  });
+
+  it("a link that showed only catalogue pictures clears no CDN", async () => {
+    seed(`${LIST}_me`, LIST, "me", FOLDER);
+    const art = `w-${"0123456789abcdef".repeat(2)}`;
+    fakes.files.push(`published/${FOLDER}/${art}`, `published/${FOLDER}/w400/${art}_p_01234567-89ab-cdef-0123-456789abcdef`, `published/${FOLDER}/${LIST}-${art}`);
+    await removeSharedCards(LIST, "me", "withdrawn");
+    assert.ok(fakes.log.includes(`deleteFiles published/${FOLDER}/`));
     assert.deepEqual(notes(), []);
+  });
+
+  it("the nightly look takes what no link names after a day, and nothing else", async () => {
+    const now = Date.now();
+    const folderOf = (at: number) => `shared-${String(at).repeat(32)}`;
+    const at = (id: string, folder: string, ageMs: number) => fakes.db.seed(`${SHARED_CARDS}/${id}`, { uid: id, listId: LIST, folder, addedCards: [], revision: 1, updatedAt: Timestamp.fromMillis(now - ageMs) });
+    at("linked", folderOf(1), 3 * UNLINKED_KEEP_MS);
+    at("young", folderOf(2), UNLINKED_KEEP_MS - 60_000);
+    at("nobodys", folderOf(3), UNLINKED_KEEP_MS + 60_000);
+    fakes.db.seed("rankings/abcdefgh", { listId: LIST, ownerUid: "linked", sharedCards: { id: "linked", revision: 1, keys: [] } });
+    fakes.db.seed("rankings/oldlinka", { listId: LIST, ownerUid: "nobodys" });
+    assert.deepEqual(await sweepSharedCards(now), { looked: 2, removed: 1 });
+    assert.deepEqual(["linked", "young", "nobodys"].map((id) => fakes.db.get(`${SHARED_CARDS}/${id}`) !== undefined), [true, true, false]);
+    assert.deepEqual(fakes.log.filter((line) => line.startsWith("deleteFiles")), [`deleteFiles published/${folderOf(3)}/`]);
   });
 
   it("an erased person's go everywhere, nobody else's, with a note for the CDN", async () => {

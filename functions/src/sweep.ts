@@ -12,6 +12,7 @@ import { forgetWaitsOf, sweepSearchWaits } from "./searchWaits";
 import { sweepPushPreviews } from "./ownerPush";
 import { sweepWarmReceipts } from "./pictureWarm";
 import { deletePrefixesOrQueue } from "./pictureDeletions";
+import { sweepSharedCards } from "./sharedCards";
 
 /** Firebase's own ceiling for one page of users, and for one batch delete. */
 const PAGE_SIZE = 1000;
@@ -82,6 +83,13 @@ export const sweepGuests = onSchedule(
       .catch((error) => {
         console.error("Picture warm-up sweep failed", error);
         run.trouble("pictureWarm", error);
+      });
+    // People's own cards no shared link shows (`sharedCards.ts`).
+    await sweepSharedCards(nowMs)
+      .then(({ looked, removed }) => console.log(`Shared cards sweep: ${removed} of ${looked} removed`))
+      .catch((error) => {
+        console.error("Shared cards sweep failed", error);
+        run.trouble("sharedCards", error);
       });
     // Google's crash numbers from the Crashlytics export (`crashlytics.ts`); waits quietly until it exists.
     const crashes = await importCrashlytics(nowMs);
