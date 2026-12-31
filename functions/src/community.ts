@@ -89,6 +89,7 @@ import {
   editorialByline,
   PERSONAL_TRANSLATION_LOCALES,
   pruneTranslations,
+  readListLanguage,
   searchAfterTranslations,
   titleNames,
   translatableStrings,
@@ -624,6 +625,8 @@ interface StoredList {
   tierCounts?: number[];
   /** A house list's texts in the readers' languages (src/editorial.ts). */
   translations?: Translations;
+  /** The language its author wrote it in, when staff marked it (`readListLanguage`); a publication never writes it. */
+  language?: string;
   /** The device's uid of the board it was published from; absent when the device did not say. */
   boardUid?: string;
   /** Where staff moved the list from and to (src/staffMoves.ts); absent when it sits where its author put it. */
@@ -3426,6 +3429,7 @@ function detailOf(id: string, data: StoredList, reader: ListReader | null, follo
     tiers: data.tiers,
     items: data.items,
     translations: data.translations ?? {},
+    ...(data.language ? { language: data.language } : {}),
     picturesFrom: Array.isArray(data.picturesFrom) ? data.picturesFrom : [],
     underReview: data.underReview === true,
     ...(awaitsApproval(data) ? { awaitingApproval: true } : {}),
@@ -7504,11 +7508,15 @@ async function routeEditorial(
  * search at once. A house list's are the house's writing. A person's list's (17.12.2026: Danylo through
  * Marketing) are staff's beside it, in English too: they move the revision but neither the content revision
  * nor `updatedAt`, so the author's next Update is not refused and the list does not rise in the feed.
+ * `language` beside them marks what the list itself is written in; not sent, the mark stays as it was.
  */
 async function putTranslations(response: Response, identity: Identity, id: string, body: unknown, speaker: StaffRole): Promise<void> {
   const db = getFirestore();
   const ref = db.collection(PUBLISHED).doc(id);
   const raw = (body as { translations?: unknown } | null)?.translations;
+  const marked = readListLanguage((body as { language?: unknown } | null)?.language);
+  if (!marked.ok) return void response.status(400).json({ error: "Translations not as expected", code: "INVALID", detail: "language" });
+  const { language } = marked;
   const outcome = await db.runTransaction(async (transaction) => {
     const doc = await transaction.get(ref);
     if (!doc.exists) return null;
@@ -7523,13 +7531,14 @@ async function putTranslations(response: Response, identity: Identity, id: strin
     if (!decision.ok) return decision;
     transaction.update(ref, {
       translations: decision.translations,
+      ...(language === undefined ? {} : { language: language ?? FieldValue.delete() }),
       revision: revisionOf(doc.data()) + 1,
       ...(house ? { updatedAt: FieldValue.serverTimestamp(), ...contentWritten() } : keptContentRevision(doc.data())),
       ...searchAfterTranslations(list.title, titleNames(list.title, decision.translations)),
     });
     const counts = Object.fromEntries(Object.entries(decision.translations).map(([locale, entries]) => [locale, Object.keys(entries).length]));
-    auditInTransaction(transaction, auditEntry(identity.uid, speaker, "list.editorial_translate", `${PUBLISHED}/${id}`, null, { title: list.title, entries: counts, dropped: decision.dropped }));
-    return decision;
+    auditInTransaction(transaction, auditEntry(identity.uid, speaker, "list.editorial_translate", `${PUBLISHED}/${id}`, null, { title: list.title, entries: counts, dropped: decision.dropped, ...(language === undefined ? {} : { language }) }));
+    return { ...decision, language: language === undefined ? list.language ?? null : language };
   });
   if (outcome === null) {
     response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
@@ -7543,7 +7552,7 @@ async function putTranslations(response: Response, identity: Identity, id: strin
     });
     return;
   }
-  response.status(200).json({ id, translations: outcome.translations, dropped: outcome.dropped });
+  response.status(200).json({ id, translations: outcome.translations, dropped: outcome.dropped, ...(outcome.language === null ? {} : { language: outcome.language }) });
 }
 
 /**

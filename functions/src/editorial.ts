@@ -117,6 +117,16 @@ export function decideTranslations(input: { raw: unknown; strings: ReadonlySet<s
   return { ok: true, ...pruned };
 }
 
+/**
+ * The language the author wrote the list in, as staff mark it beside the translations (31.12.2026): the base
+ * tag alone (`fa`, not `fa-IR`), one of ours or not. A reader of that language is shown the author's words
+ * instead of the English translation. Undefined when nothing was sent, null to take the mark off.
+ */
+export function readListLanguage(raw: unknown): { ok: true; language: string | null | undefined } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, language: raw };
+  return typeof raw === "string" && /^[a-z]{2,3}$/.test(raw) ? { ok: true, language: raw } : { ok: false };
+}
+
 /** The title in every language it has been translated into, as topics and sections carry `names`. */
 export function titleNames(title: string, translations: unknown): Record<string, string> {
   const names: Record<string, string> = {};

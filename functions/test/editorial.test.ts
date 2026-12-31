@@ -4,6 +4,7 @@ import {
   bylineOf,
   decideEditorialAccess,
   decideTranslations,
+  readListLanguage,
   EDITORIAL_UID,
   editorialByline,
   MAX_TRANSLATIONS_PER_LOCALE,
@@ -97,6 +98,13 @@ describe("decideTranslations", () => {
     const personal = decideTranslations({ raw: { en: { Up: "Up!" }, uk: { Up: "Вгору" } }, strings, listBytes: 1000, locales: PERSONAL_TRANSLATION_LOCALES });
     assert.deepEqual(personal, { ok: true, translations: { en: { Up: "Up!" }, uk: { Up: "Вгору" } }, dropped: 0 });
     assert.deepEqual(decide({ en: { Up: "Up!" } }), { ok: false, status: 400, detail: "locale:en" });
+  });
+
+  it("reads the author's own language as a base tag, ours or not; none sent is no change, null takes it off (31.12.2026)", () => {
+    for (const language of ["fa", "uk", "fil"]) assert.deepEqual(readListLanguage(language), { ok: true, language });
+    assert.deepEqual(readListLanguage(undefined), { ok: true, language: undefined });
+    assert.deepEqual(readListLanguage(null), { ok: true, language: null });
+    for (const wrong of ["", "f", "FA", "fa-IR", "fa_IR", "farsi", " fa", "fa\n", "ف", 3, ["fa"], {}]) assert.deepEqual(readListLanguage(wrong), { ok: false }, JSON.stringify(wrong));
   });
 
   it("turns away what is not a map of texts", () => {
