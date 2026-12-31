@@ -116,6 +116,11 @@ async function visionAnnotate(images: Buffer[]): Promise<(SafeSearchVerdict | nu
   });
 }
 
+/** The pictures among [outcomes] that may not be shown, each with why. A missing one is not refused. */
+export function refusedAmong(outcomes: readonly PictureOutcome[]): { pictureId: string; because: SafetyRefusal }[] {
+  return outcomes.flatMap((one) => (!one.ok && one.because !== "missing" ? [{ pictureId: one.id, because: one.because }] : []));
+}
+
 /**
  * Look at every picture the draft named, and copy the ones that may be seen.
  *
@@ -172,9 +177,16 @@ export async function copyForPublication(
     const loaded = await Promise.all(fresh.slice(at, at + LOOKING_AT_ONCE).map((id) => downloadPinned(authorUid, id)));
     for (const one of loaded) if (one.bytes === null) outcomes.push({ id: one.id, ok: false, because: "missing" });
     const present = loaded.filter((one): one is Pinned & { bytes: Buffer } => one.bytes !== null);
-    // Counted against the account's day before Vision is asked (src/visionBudget.ts); over it, this throws.
-    if (present.length > 0) await charge(present.length);
-    const verdicts = present.length > 0 ? await lookAt(present.map((one) => one.bytes)) : [];
+    let verdicts: SafeSearchVerdict[] = [];
+    try {
+      // Counted against the account's day before Vision is asked (src/visionBudget.ts); over it, this throws.
+      if (present.length > 0) await charge(present.length);
+      if (present.length > 0) verdicts = await lookAt(present.map((one) => one.bytes));
+    } catch (error) {
+      // The publication is turned down already: the pictures refused so far are the answer.
+      if (refusedAmong(outcomes).length > 0) break;
+      throw error;
+    }
     present.forEach((one, index) => {
       const decision = decideOwnPicture(one.bytes, verdicts[index] ?? null);
       const verdict = verdicts[index] ?? null;
@@ -182,10 +194,11 @@ export async function copyForPublication(
       if (decision.ok) passed.push({ id: one.id, generation: one.generation, ...(oneLook ? { bytes: one.bytes } : {}), ...edge });
       else outcomes.push({ id: one.id, ok: false, because: decision.because });
     });
-    // Nothing is copied while anything is refused: the caller turns the whole publication down, and a
-    // half-copied folder would be litter. The rest need not be looked at.
-    if (outcomes.some((one) => !one.ok && one.because !== "missing")) return [...settled, ...outcomes];
   }
+  // Nothing is copied while anything is refused: the caller turns the whole publication down, and a
+  // half-copied folder would be litter. The rest were looked at all the same, so that the author is told of
+  // every picture to change at once and not of one per attempt (31.12.2026).
+  if (refusedAmong(outcomes).length > 0) return [...settled, ...outcomes];
 
   // Read again (unless kept from one look), the version looked at, and saved as a new file: a copy
   // would carry the private file's own metadata, its download token among it.

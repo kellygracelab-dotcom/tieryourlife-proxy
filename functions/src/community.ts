@@ -118,6 +118,7 @@ import {
   copyAsFace,
   committedOwnCopies,
   copyForPublication,
+  refusedAmong,
   discardPublished,
   retireUnusedPublished,
   adoptForeignCopies,
@@ -3871,14 +3872,13 @@ async function publish(
   const stored = await removeUnlessWritten(saved, (path) => pictureTools.remove(path), async () => {
     const outcomes = await ownCopies;
     clock.mark("pictures");
-    const refused = outcomes.find(
-      (one): one is Extract<typeof one, { ok: false }> => !one.ok && one.because !== "missing",
-    );
-    if (refused) {
+    const refused = refusedAmong(outcomes);
+    if (refused.length > 0) {
       response.status(422).json({
         error: "That picture cannot go in the feed",
         code: "PICTURE_REFUSED",
-        because: refused.because,
+        because: refused[0]!.because,
+        refused,
       });
       return null;
     }
@@ -4936,10 +4936,11 @@ async function addedPictures(identity: Identity, folderId: string, draft: Publis
   const copies = { nameSuffix, onSaved: (path: string) => { saved.push(path); } };
   try {
     const outcomes = await copyForPublication(identity.uid, folderId, wantedOwn, undefined, { ...copies, committed: committedOwn, charge: (looks) => chargeVision(identity.uid, "pictures", looks) });
-    const refused = outcomes.find((one): one is Extract<typeof one, { ok: false }> => !one.ok && one.because !== "missing");
-    if (refused) {
+    const refused = refusedAmong(outcomes);
+    if (refused.length > 0) {
       await removeAll(saved);
-      return { ok: false, status: 422, body: { error: "That picture cannot go in the feed", code: "PICTURE_REFUSED", because: refused.because, addedIndex: draft.items.findIndex((item) => item.pictureId === refused.id) } };
+      const first = refused[0]!;
+      return { ok: false, status: 422, body: { error: "That picture cannot go in the feed", code: "PICTURE_REFUSED", because: first.because, addedIndex: draft.items.findIndex((item) => item.pictureId === first.pictureId), refused } };
     }
     const addresses = new Map(outcomes.filter((one) => one.ok).map((one) => [one.id, (one as { address: string }).address]));
     const adopted = await adoptForeignCopies(folderId, settle(draft, addresses), copies);
