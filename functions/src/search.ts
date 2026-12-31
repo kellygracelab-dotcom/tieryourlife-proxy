@@ -94,7 +94,10 @@ export function matchesSearch(keys: unknown, query: SearchQuery): boolean {
   return query.words.every((word) => held.has(word));
 }
 
-/** The prompt that asks for a batch of names in every language; the answer is one array per name. */
+/**
+ * The prompt that asks for a batch of names in every language; the answer is one array per name. The example of a
+ * spelling is a made-up name: the model once gave a real one, Марвел, to the topic Pixar (31.12.2026).
+ */
 export function translationPrompt(names: readonly string[]): string {
   return [
     "You translate titles of tier lists and topics for a search index.",
@@ -103,7 +106,7 @@ export function translationPrompt(names: readonly string[]): string {
     "(for example 'Star Wars' is 'Звёздные войны' in Russian); otherwise translate the meaning, or transliterate a proper name.",
     "When the name stays in Latin letters in a language with another script (Russian, Ukrainian, Japanese, Arabic),",
     "also give the title with that name spelled in that script, the way people type it when they search",
-    "(for example 'Marvel' gives both 'Marvel' and 'Марвел' in Russian, and 'Netflix' both 'Netflix' and 'Нетфлікс' in Ukrainian).",
+    "(for example a title 'Zorvex' gives both 'Zorvex' and 'Зорвекс' in Russian). Each entry is about its own title only.",
     "Answer with JSON only: an array with one entry per title, in the same order, each entry an array of strings",
     "(the title in each language and those spellings, duplicates allowed).",
     "",
