@@ -325,6 +325,27 @@ describe("the Community tab (17.12.2026)", () => {
     const read = (await call(reader, "GET", `/lists/${list.id}`)).body;
     assert.deepEqual([read.names, (read.translations as Record<string, Record<string, string>>).en?.["Зверь 1"]], [{ en: "The coolest beasts", uk: "Найкрутіші звірі" }, "Beast 1"]);
 
+    // The language its author wrote it in, beside the translations: a tag outside ours too, and nothing else moves.
+    assert.equal("language" in read, false);
+    const put = (body: Record<string, unknown>) => call(moderator, "PUT", `/lists/editorial/${list.id}/translations`, { translations: words, ...body });
+    const unmarked = await stored();
+    for (const wrong of ["fa-IR", "Persian", 7]) {
+      const refused = await put({ language: wrong });
+      assert.deepEqual([refused.status, refused.body.detail], [400, "language"]);
+    }
+    assert.deepEqual(await stored(), unmarked);
+    const marked = await put({ language: "fa" });
+    assert.deepEqual([marked.status, marked.body.language], [200, "fa"], JSON.stringify(marked.body));
+    assert.equal((await call(reader, "GET", `/lists/${list.id}`)).body.language, "fa");
+    const { language: _mark, revision: markedAt, ...rest } = await stored();
+    const { revision: unmarkedAt, ...was } = unmarked;
+    assert.deepEqual([rest, markedAt], [was, (unmarkedAt as number) + 1]);
+    assert.equal((await put({ language: null })).body.language, undefined);
+    assert.equal("language" in (await call(reader, "GET", `/lists/${list.id}`)).body, false);
+    await put({ language: "fa" });
+    // Not sent, it stays.
+    assert.equal((await put({})).body.language, "fa");
+
     // A cover: a Commons file kept as our copy, its focus and credit; never over the author's own, never a house list's.
     const covered = await call(moderator, "PUT", `/lists/editorial/${list.id}/cover`, { imageUrl: TIGER, coverFocus: { x: 0.5, y: 0.58, zoom: 1 }, coverAttribution: credit });
     assert.equal(covered.status, 200, JSON.stringify(covered.body));
@@ -337,7 +358,7 @@ describe("the Community tab (17.12.2026)", () => {
 
     // Neither moved the list's date or what its author wrote: their old base is good, the same list is «Up to date».
     const after = await stored();
-    assert.deepEqual([(after.updatedAt as Timestamp).toMillis(), after.revision, after.contentRevision], [stamp, base + 2, base]);
+    assert.deepEqual([(after.updatedAt as Timestamp).toMillis(), after.revision, after.contentRevision], [stamp, base + 6, base]);
     const same = await call(author, "POST", `/lists/${list.id}`, { ...noCover, baseRevision: base, updateKey: "staff-cover-same" });
     assert.deepEqual([same.status, same.body.outcome], [200, "unchanged"], JSON.stringify(same.body));
 
@@ -348,6 +369,7 @@ describe("the Community tab (17.12.2026)", () => {
     const kept = await stored();
     assert.deepEqual([kept.coverImageUrl, kept.coverByStaff, kept.coverFocus], [covered.body.coverImageUrl, true, { x: 0.5, y: 0.58, zoom: 1 }]);
     assert.deepEqual(kept.translations, { en: { "Самые крутые звери": "The coolest beasts" }, uk: { "Самые крутые звери": "Найкрутіші звірі" } });
+    assert.equal(kept.language, "fa");
 
     // Their own cover comes first, and staff then leave it.
     const own = await call(author, "POST", `/lists/${list.id}`, { ...edited, coverImageUrl: poster(3), baseRevision: kept.revision, updateKey: "staff-cover-own" });
