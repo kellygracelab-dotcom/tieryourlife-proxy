@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fold, matchesSearch, missOf, parseTranslations, searchKeysFor, searchQueryOf, wordsOf } from "../src/search";
+import { fold, matchesSearch, missOf, parseTranslations, searchKeysFor, searchQueryOf, translationPrompt, wordsOf } from "../src/search";
 import { keysTogether, sweptKeys } from "../src/sweepSearch";
 
 describe("fold", () => {
@@ -102,6 +102,14 @@ describe("keysTogether", () => {
   it("keeps what an earlier sweep gave, after the new keys and once", () => {
     assert.deepEqual(keysTogether(["марвел", "marvel"], ["marvel", "マーベル", 7]), ["марвел", "marvel", "マーベル"]);
     assert.deepEqual(keysTogether(["a"], undefined), ["a"]);
+  });
+});
+
+describe("translationPrompt", () => {
+  it("shows a spelling on a made-up name, so a copied example finds nothing", () => {
+    const prompt = translationPrompt(["Pixar"]);
+    assert.ok(prompt.includes("Зорвекс"));
+    assert.equal(/Marvel|Марвел|Netflix/.test(prompt), false);
   });
 });
 
