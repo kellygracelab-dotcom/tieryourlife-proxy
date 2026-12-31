@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fold, matchesSearch, missOf, parseTranslations, searchKeysFor, searchQueryOf, wordsOf } from "../src/search";
-import { sweptKeys } from "../src/sweepSearch";
+import { keysTogether, sweptKeys } from "../src/sweepSearch";
 
 describe("fold", () => {
   it("makes ё an е, é an e, and capitals small", () => {
@@ -95,6 +95,13 @@ describe("sweptKeys", () => {
 
   it("keeps a topic's names", () => {
     assert.ok(sweptKeys("Pixar", { ja: "ピクサー" }, undefined, []).includes("ピクサー"));
+  });
+});
+
+describe("keysTogether", () => {
+  it("keeps what an earlier sweep gave, after the new keys and once", () => {
+    assert.deepEqual(keysTogether(["марвел", "marvel"], ["marvel", "マーベル", 7]), ["марвел", "marvel", "マーベル"]);
+    assert.deepEqual(keysTogether(["a"], undefined), ["a"]);
   });
 });
 

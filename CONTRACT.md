@@ -133,7 +133,7 @@ All routes: App Check and user, except the guest reads (Access, above): the feed
 - `category`: a section id; anything else means no filter.
 - `author`: a uid. An anonymous list never appears on its author's page.
 - `topic`: a topic id. With a topic, `category` is ignored (since 14.11.2026): a topic decides its lists' section itself, so the website (which sends both) and the app (which sends the topic alone) are shown the same lists, in the same order.
-- `q`: search words (lower-cased, cut to 80). A list matches when its search keys hold every word; keys cover the title in every language once the search sweep has run. A `q` with no usable word answers `{lists: [], nextCursor: null}`.
+- `q`: search words (lower-cased, cut to 80). A list matches when its search keys hold every word; keys cover the title in every language once the search sweep has run. Since 31.12.2026 the lists of an approved topic follow, in Popular's order, when the topic's names hold every word, or the topic's names and the list's title do between them (`listSearch.ts`; the topic holds the longest word, 30 topics at most, the most followed first); the cursor is the same plain id. A `q` with no usable word answers `{lists: [], nextCursor: null}`.
 - `sort`: `recent` (default, by `updatedAt`) or `popular` (since 17.12.2026 by the daily score's `popularKey`, **The Community tab** below; before, by `takeCount`, and since 23.11.2026 lists taken as often by `updatedAt`, newest first).
 - `following=1`: only lists by followed authors, followed topics and followed sections (an anonymous list arrives by topic or section, never by author).
 - `after`: the `nextCursor` of the page before.

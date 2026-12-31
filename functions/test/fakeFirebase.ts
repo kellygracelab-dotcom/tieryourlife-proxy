@@ -128,8 +128,13 @@ export class FakeQuery {
   orderBy(field: string | { toString(): string }, direction: "asc" | "desc" = "asc"): FakeQuery {
     return new FakeQuery(this.db, this.path, this.filters, this.max, [...this.order, { field: String(field), direction }], this.after);
   }
-  /** Carries on after these values of the ordered fields, in their order. */
+  /** Carries on after these values of the ordered fields, in their order; or after a document, by those fields and then its id. */
   startAfter(...values: unknown[]): FakeQuery {
+    const [from] = values;
+    if (from instanceof FakeSnapshot) {
+      const order: Order[] = [...this.order, { field: DOCUMENT_ID, direction: this.order[this.order.length - 1]?.direction ?? "asc" }];
+      return new FakeQuery(this.db, this.path, this.filters, this.max, order, valuesOf(order, from));
+    }
     return new FakeQuery(this.db, this.path, this.filters, this.max, this.order, values);
   }
   select(): FakeQuery {

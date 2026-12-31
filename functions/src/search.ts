@@ -10,7 +10,8 @@
 
 /** Keys made from the name alone. The sweep (src/sweepSearch.ts) raises it once the translations are in. */
 export const SEARCH_WORDS_ONLY = 0;
-export const SEARCH_TRANSLATED = 1;
+/** 2 since 31.12.2026: a name that stays in Latin letters is also spelled the language's own way, Marvel as Марвел. */
+export const SEARCH_TRANSLATED = 2;
 
 /** The languages the app speaks; a name is looked for in all of them. */
 export const SEARCH_LANGUAGES = ["en", "ru", "uk", "de", "es", "fr", "ja", "pl", "pt-BR", "tr", "ar"] as const;
@@ -100,8 +101,11 @@ export function translationPrompt(names: readonly string[]): string {
     `For each title below, give how people would write it in each of these languages: ${SEARCH_LANGUAGES.join(", ")}.`,
     "Use the official or commonly used localized name for films, games, books, shows, brands and people when there is one",
     "(for example 'Star Wars' is 'Звёздные войны' in Russian); otherwise translate the meaning, or transliterate a proper name.",
+    "When the name stays in Latin letters in a language with another script (Russian, Ukrainian, Japanese, Arabic),",
+    "also give the title with that name spelled in that script, the way people type it when they search",
+    "(for example 'Marvel' gives both 'Marvel' and 'Марвел' in Russian, and 'Netflix' both 'Netflix' and 'Нетфлікс' in Ukrainian).",
     "Answer with JSON only: an array with one entry per title, in the same order, each entry an array of strings",
-    "(the title in each language, duplicates allowed).",
+    "(the title in each language and those spellings, duplicates allowed).",
     "",
     JSON.stringify(names),
   ].join("\n");

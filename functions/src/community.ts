@@ -307,6 +307,7 @@ import {
 import { decideApproveAsTopic, decideMergeIntoTopic, mergeTopicId, nameClashOf, topicKeyOf } from "./proposalTopic";
 import { adminKeeps, publishedByFor, readAdminListsQuery, readsBySection } from "./adminLists";
 import { holdStaffMoves, readMovedByStaff, recordStaffMove, stillMoved, type MovedByStaff } from "./staffMoves";
+import { searchListsPage } from "./listSearch";
 import { matchesSearch, missOf, searchFieldsFor, searchQueryOf } from "./search";
 import { addDays, countableSearch, dayOf, daysFrom } from "./statsKeys";
 import { igdbClientId, igdbClientSecret, pictureTmdbToken, routePictures, serperApiKey } from "./pictureSearch";
@@ -1210,8 +1211,7 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
     query = query.where(field, "==", value);
   }
 
-  // A search asks for one word and keeps what has the others (src/search.ts),
-  // in the order Firestore keeps them, so pages resume where they stopped.
+  // A search goes by the lists' titles and then by their topics' names (src/listSearch.ts).
   const search = searchQueryOf(filters.query);
   if (filters.query !== null && search === null) {
     response.setHeader("Cache-Control", "no-store");
@@ -1222,20 +1222,18 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
   // score has run; before that, and if its index is not built yet, the takes, newest first (23.11.2026).
   let byKey = filters.sort === "popular" && search === null && (await popularOrderReady());
   const orderOf = (keyed: boolean) =>
-    search
-      ? query.where("searchKeys", "array-contains", search.key)
-      : filters.sort === "popular"
-        ? keyed
-          ? query.orderBy("popularKey", "desc")
-          : query.orderBy("takeCount", "desc").orderBy("updatedAt", "desc")
-        : query.orderBy("updatedAt", "desc");
+    filters.sort === "popular"
+      ? keyed
+        ? query.orderBy("popularKey", "desc")
+        : query.orderBy("takeCount", "desc").orderBy("updatedAt", "desc")
+      : query.orderBy("updatedAt", "desc");
   let ordered = orderOf(byKey);
 
   // The cursor is the last id of the page before. Reading that document
   // back costs one read and lets Firestore resume from it under either
   // ordering, ties included, which a bare field value cannot do.
-  if (filters.after) {
-    const previous = await collection.doc(filters.after).get();
+  const previous = filters.after ? await collection.doc(filters.after).get() : null;
+  if (previous) {
     if (!previous.exists) {
       // Taken down between pages. Saying so beats silently starting again
       // from the top and repeating everything the reader has seen.
@@ -1247,7 +1245,7 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
       byKey = false;
       ordered = orderOf(false);
     }
-    ordered = ordered.startAfter(previous);
+    if (!search) ordered = ordered.startAfter(previous);
   }
 
   // Filtered here rather than in the query: a `where` would need a composite
@@ -1267,20 +1265,20 @@ async function readFeed(response: Response, identity: Identity, filters: FeedFil
       !topIds.has(doc.id) &&
       inFeeds(data) &&
       !(home && data.offHome === true) &&
-      !(filters.author !== null && isAnonymous(data)) &&
-      (search === null || matchesSearch(doc.get("searchKeys"), search))
+      !(filters.author !== null && (isAnonymous(data) || data.authorUid !== filters.author))
     );
   };
   const fill = (from: FirebaseFirestore.Query) =>
     fillVisible(async (last) => (await (last ? from.startAfter(last) : from).limit(FEED_PAGE_SIZE).get()).docs, shown, FEED_PAGE_SIZE);
   let page: Awaited<ReturnType<typeof fill>>;
   try {
-    page = await fill(ordered);
+    page = search
+      ? await searchListsPage({ lists: query, search, section: filters.category, topic: filters.topic, after: previous, shown, pageSize: FEED_PAGE_SIZE })
+      : await fill(ordered);
   } catch (error) {
     if (!byKey || (error as { code?: unknown }).code !== 9) throw error;
     // An index still building: the order before the score, this once.
     console.warn("Popular read by takes: the score's index is not ready", error);
-    const previous = filters.after ? await collection.doc(filters.after).get() : null;
     ordered = previous ? orderOf(false).startAfter(previous) : orderOf(false);
     page = await fill(ordered);
   }

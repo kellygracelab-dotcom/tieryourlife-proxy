@@ -750,6 +750,41 @@ describe("the proxy under the demo emulators", () => {
     assert.deepEqual(noGerman.body.names, { uk: "Мальовані фільми" });
   });
 
+  it("finds a list by its topic's name, after the lists titled so, and by the topic's new name (31.12.2026)", async () => {
+    const owner = await ownerToken();
+    const stamp = Date.now().toString(36);
+    const word = `Quux${stamp}`;
+    const topic = await call(owner, "POST", "/lists/topics", { name: word, section: "anime", names: { uk: `Ю${stamp}` } });
+    assert.equal(topic.status, 201, JSON.stringify(topic.body));
+    const publish = async (title: string, more: Record<string, unknown>) => {
+      const imageUrl = "https://image.tmdb.org/t/p/w500/topicSearchSmoke.jpg";
+      const made = await call(owner, "POST", "/lists/editorial", {
+        title, category: "anime", tiers: [TIER], coverImageUrl: imageUrl,
+        items: [{ title: "Card", imageUrl, attribution: { source: "tmdb", link: "https://www.themoviedb.org/movie/603" }, tierIndex: 0 }], ...more,
+      });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      return made.body.id as string;
+    };
+    const inTopic = await publish("Every film there is", { topicId: topic.body.id });
+    const titled = await publish(`${word} and others`, {});
+    const found = async (q: string, more = "") => {
+      const answer = await call(owner, "GET", `/lists?q=${encodeURIComponent(q)}${more}`);
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      return (answer.body.lists as { id: string }[]).map((list) => list.id);
+    };
+    assert.deepEqual(await found(word), [titled, inTopic]);
+    assert.deepEqual(await found(`${word} film`), [inTopic]);
+    assert.deepEqual(await found(`Ю${stamp}`), [inTopic]);
+    assert.deepEqual(await found(word, `&after=${titled}`), [inTopic]);
+    assert.deepEqual(await found(word, `&after=${inTopic}`), []);
+    assert.deepEqual(await found(word, "&category=anime"), [titled, inTopic]);
+    assert.deepEqual(await found(word, "&category=food"), []);
+    const renamed = await call(owner, "PATCH", `/lists/topics/${topic.body.id}`, { name: `Renamed ${stamp}` });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.deepEqual(await found(word), [titled]);
+    assert.deepEqual(await found(stamp), [inTopic]);
+  });
+
   it("keeps a topic picture's credit while the picture stays", async () => {
     const owner = await ownerToken();
     const { owner: { uid } } = await seed();

@@ -4,7 +4,7 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { markedRun } from "./jobRuns";
 import { titleNames } from "./editorial";
 import { isDemoEmulator, secretsOutsideDemo } from "./emulator";
-import { parseTranslations, searchKeysFor, SEARCH_TRANSLATED, translationPrompt } from "./search";
+import { MAX_KEYS, parseTranslations, searchKeysFor, SEARCH_TRANSLATED, SEARCH_WORDS_ONLY, translationPrompt } from "./search";
 
 const geminiApiKey = defineSecret("GEMINI_API_KEY");
 
@@ -49,7 +49,8 @@ export const sweepSearch = onSchedule(
         }
         await Promise.all(
           docs.map(async (doc, at) => {
-            const keys = sweptKeys(names[at], doc.get("names"), doc.get("translations"), translated[at]);
+            const fresh = sweptKeys(names[at], doc.get("names"), doc.get("translations"), translated[at]);
+            const keys = Number(doc.get("searchVersion")) > SEARCH_WORDS_ONLY ? keysTogether(fresh, doc.get("searchKeys")) : fresh;
             // Only if nobody renamed it meanwhile: a rename starts the keys again.
             await doc.ref
               .update({ searchKeys: keys, searchVersion: SEARCH_TRANSLATED }, { lastUpdateTime: doc.updateTime })
@@ -69,6 +70,12 @@ export const sweepSearch = onSchedule(
     console.log(`Search sweep: translated ${done}, dropped ${stale.size} old picture answers`);
   }),
 );
+
+/** New keys first, then the ones an earlier sweep gave the same name: asking again never makes a list harder to find. */
+export function keysTogether(fresh: readonly string[], held: unknown): string[] {
+  const earlier = Array.isArray(held) ? held.filter((key): key is string => typeof key === "string") : [];
+  return [...new Set([...fresh, ...earlier])].slice(0, MAX_KEYS);
+}
 
 /** The keys of a name, of the names it was already given (a topic's, or a house list's translations), and of the model's. */
 export function sweptKeys(name: string, names: unknown, translations: unknown, translated: readonly string[]): string[] {
