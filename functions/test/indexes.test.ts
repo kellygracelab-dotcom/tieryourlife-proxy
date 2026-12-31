@@ -51,6 +51,16 @@ describe("indexes the owner's list of anonymous lists needs", () => {
   });
 });
 
+describe("indexes a search by topic needs (31.12.2026)", () => {
+  it("reads the topics' lists in Popular's order", () => {
+    assert.ok(declared("publishedLists", [["topicId", "ASCENDING"], ["popularKey", "DESCENDING"]]));
+  });
+
+  it("reads the approved topics holding a word, the most followed first", () => {
+    assert.ok(indexes.some((index) => index.collectionGroup === "topics" && index.fields.map((field) => field.fieldPath).join() === "searchKeys,status,followerCount"));
+  });
+});
+
 describe("indexes Popular reads with its ties newest first (23.11.2026)", () => {
   // Without one the feed answers 503 for that filter: the emulator needs none, so only this test sees it.
   for (const equal of [[], [["category", "ASCENDING"]], [["authorUid", "ASCENDING"]], [["topicId", "ASCENDING"]], [["authorUid", "ASCENDING"], ["category", "ASCENDING"]]] as [string, string][][]) {
