@@ -308,6 +308,9 @@ export const FEATURES = [
   "game.place.start", "game.place.done",
   "game.edges.start", "game.edges.done",
   "share.image", "share.link",
+  // The Share window of 01.01.2027: a picture of one's own unpublished list (beside `share.image`), and
+  // "Publish and get a link" pressed there.
+  "share.image.unpublished", "share.publish",
   "picture.own", "picture.link",
   "picture.pick.commons", "picture.pick.tmdb", "picture.pick.igdb", "picture.pick.inaturalist", "picture.pick.wikidata",
   "picture.pick.deezer", "picture.pick.anilist", "picture.pick.openlibrary", "picture.pick.web", "picture.pick.other",
