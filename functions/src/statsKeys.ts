@@ -311,6 +311,9 @@ export const FEATURES = [
   // The Share window of 01.01.2027: a picture of one's own unpublished list (beside `share.image`), and
   // "Publish and get a link" pressed there.
   "share.image.unpublished", "share.publish",
+  // Android asked Google Play for its rating card: asked, not shown. Play never tells the app whether it
+  // showed the card. To set beside the number of ratings in Play Console.
+  "review.asked",
   "picture.own", "picture.link",
   "picture.pick.commons", "picture.pick.tmdb", "picture.pick.igdb", "picture.pick.inaturalist", "picture.pick.wikidata",
   "picture.pick.deezer", "picture.pick.anilist", "picture.pick.openlibrary", "picture.pick.web", "picture.pick.other",
