@@ -114,6 +114,8 @@ describe("usage statistics: a client's batch (stage 2)", () => {
     assert.deepEqual(share.features, { "share.image": 2, "share.image.unpublished": 1, "share.publish": 1 });
     const counted = tallyOfBatch(share, "2027-01-01", { firstToday: false, newSteps: [], firstCrashToday: false }).events.filter((event) => event.startsWith("f.share"));
     assert.deepEqual(counted.sort(), ["f.share.image", "f.share.image", "f.share.image.unpublished", "f.share.publish"]);
+    // The rating card asked of Google Play, counted as asked.
+    assert.deepEqual(readBatch({ ...good, features: { "review.asked": 1, "review.shown": 1 } })?.features, { "review.asked": 1 });
     assert.equal(batch.crashedSessions, 3);
     assert.deepEqual(batch.referrer, { domain: "reddit.com", utm: "post" });
     assert.deepEqual([batch.version, batch.language, batch.region], ["1.4.2", "de", "DE"]);
