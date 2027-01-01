@@ -108,6 +108,12 @@ describe("usage statistics: a client's batch (stage 2)", () => {
     const batch = readBatch(good)!;
     assert.deepEqual(batch.steps, ["first_board"]);
     assert.deepEqual(batch.features, { "share.image": 2 });
+    // The Share window of 01.01.2027: each name counted as itself, a picture of an unpublished list beside `share.image`.
+    const share = readBatch({ ...good, features: { "share.image": 2, "share.image.unpublished": 1, "share.publish": 1, "share.published": 1 } });
+    assert.ok(share);
+    assert.deepEqual(share.features, { "share.image": 2, "share.image.unpublished": 1, "share.publish": 1 });
+    const counted = tallyOfBatch(share, "2027-01-01", { firstToday: false, newSteps: [], firstCrashToday: false }).events.filter((event) => event.startsWith("f.share"));
+    assert.deepEqual(counted.sort(), ["f.share.image", "f.share.image", "f.share.image.unpublished", "f.share.publish"]);
     assert.equal(batch.crashedSessions, 3);
     assert.deepEqual(batch.referrer, { domain: "reddit.com", utm: "post" });
     assert.deepEqual([batch.version, batch.language, batch.region], ["1.4.2", "de", "DE"]);
