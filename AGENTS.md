@@ -65,6 +65,14 @@ may correctly return an authentication refusal: record the actual status and
 distinguish availability/security smoke from an authenticated feature test.
 Save deploy log, main SHA and smoke evidence on D: before cleaning branches.
 
+## How far back a rollback may go
+
+Never below `8a13ffa` (#295, 02.01.2027). Since it an author's card texts can be
+shown on a published list, and each text is kept by its card's place in the list.
+Older code moves the cards in an Update without moving the texts, so a text would
+end up on another card, and it leaves the texts behind when a list goes. To undo a
+later change, revert it on top of `main` and deploy that.
+
 ## Firestore protection and restore
 
 Since 15.11.2026, on Danylo's word, Firestore `(default)` has point-in-time
