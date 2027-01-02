@@ -16,6 +16,7 @@ import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 import { PENDING_UPDATES } from "./updateReview";
 import { finishUnpublishing, realUnpublishingTools, UNPUBLISHINGS } from "./unpublishing";
 import { NOTES } from "./cardNotes";
+import { LIST_NOTES } from "./listNotes";
 import { PUSH_TOKENS } from "./pushTokens";
 import { SEARCH_WAITS } from "./searchWaits";
 import { PUSH_SENDS } from "./ownerPush";
@@ -82,6 +83,8 @@ export const NAMED_IN: readonly { collection: string; field: string }[] = [
   { collection: PUSH_TOKENS, field: "uid" },
   { collection: SEARCH_WAITS, field: "uid" },
   { collection: PUSH_SENDS, field: "toUid" },
+  // The texts they showed on their published lists' cards, and which they hid (02.01.2027).
+  { collection: LIST_NOTES, field: "authorUid" },
 ];
 
 /** Documents kept under the person's own uid: their recent proposals, the moderator's role, their publish lock and their recent likes. */
@@ -331,7 +334,8 @@ async function removeWhere(
 ): Promise<void> {
   const db = getFirestore();
   for (;;) {
-    const page = await db.collection(collection).where(field, op, value).limit(BATCH).get();
+    // Names only, as in `removeCollection`.
+    const page = await db.collection(collection).where(field, op, value).select().limit(BATCH).get();
     if (page.empty) {
       return;
     }

@@ -93,6 +93,11 @@ export function sameTexts(one: CardNotes, other: CardNotes): boolean {
  * a map would cost one for every text, and JSON keeps what UTF-8 alone cannot (half an emoji cut in two).
  */
 export function notesToParts(notes: CardNotes): string[] {
+  return packed([...notes].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, note]) => JSON.stringify([id, note.text, note.createdAt, note.updatedAt])));
+}
+
+/** JSON entries as JSON arrays of at most [MAX_NOTES_PART_BYTES] each, in their order. */
+export function packed(all: readonly string[]): string[] {
   const parts: string[] = [];
   let entries: string[] = [];
   let bytes = 2;
@@ -101,8 +106,7 @@ export function notesToParts(notes: CardNotes): string[] {
     entries = [];
     bytes = 2;
   };
-  for (const [id, note] of [...notes].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const entry = JSON.stringify([id, note.text, note.createdAt, note.updatedAt]);
+  for (const entry of all) {
     const size = Buffer.byteLength(entry, "utf8") + 1;
     if (bytes + size > MAX_NOTES_PART_BYTES) close();
     entries.push(entry);

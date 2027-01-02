@@ -35,6 +35,13 @@ export interface UpdateWhy {
   words: { sexual: number } | null;
   /** By file name in `published/{listId}/`, with what Vision said. */
   pictures: { name: string; adult: string; racy: string; violence: string }[];
+  /** The cards' own texts it would show (src/listNotes.ts): their score when worth a look, and whether some went unread. */
+  texts?: TextsWhy | null;
+}
+
+export interface TextsWhy {
+  sexual: number | null;
+  unchecked: boolean;
 }
 
 /** `pendingUpdates/{listId}`: the waiting version, as the list would be written. */
@@ -53,6 +60,8 @@ export interface PendingUpdate {
   why: UpdateWhy;
   /** The copies on the edge this version shows: still on the edge in the next Update that shows them. */
   edgeNames: string[];
+  /** The cards, by their place in this version, whose texts wait with it (src/listNotes.ts); absent without any. */
+  noteCards?: number[];
   /** Where staff had moved the list when this was sent; moved since, the list keeps the staff's place. */
   sawMovedByStaff: unknown;
   submittedAt?: Timestamp;
@@ -98,10 +107,11 @@ export function holdsUpdate(input: {
   approved: { underReview?: unknown; awaitingApproval?: unknown };
   wording: WordingVerdict | null;
   edgeNames: readonly string[];
+  texts?: TextsWhy | null;
 }): boolean {
   if (!input.on || input.staff || input.house) return false;
   if (input.approved.underReview === true || awaitsApproval(input.approved)) return false;
-  return wordsWorthALook(input.wording) || input.edgeNames.length > 0;
+  return wordsWorthALook(input.wording) || input.edgeNames.length > 0 || (input.texts ?? null) !== null;
 }
 
 /** Whether a list could have an Update held at all, before its words and pictures are known. */
@@ -142,9 +152,10 @@ export function readPendingUpdate(raw: unknown): PendingUpdate | null {
     approvedRevision: typeof data.approvedRevision === "number" ? data.approvedRevision : 0,
     list: data.list as Record<string, unknown>,
     cleared: strings(data.cleared),
-    why: { words: why.words ?? null, pictures: Array.isArray(why.pictures) ? why.pictures : [] },
+    why: { words: why.words ?? null, pictures: Array.isArray(why.pictures) ? why.pictures : [], texts: why.texts ?? null },
     edgeNames: strings(data.edgeNames),
     sawMovedByStaff: data.sawMovedByStaff ?? null,
+    ...(Array.isArray(data.noteCards) ? { noteCards: data.noteCards as number[] } : {}),
     ...(data.submittedAt ? { submittedAt: data.submittedAt as Timestamp } : {}),
   };
 }
@@ -167,6 +178,7 @@ export function asAuthorSees<T extends object>(approved: T, pending: PendingUpda
   // The waiting version is its author's content: its revision is the content's.
   delete seen.contentRevision;
   for (const field of pending.cleared) delete seen[field];
+  if (now.cardNotes) seen.cardNotes = { ...(now.cardNotes as object), cards: pending.noteCards ?? [] };
   for (const field of STAFF_FIELDS) {
     if (field in now && now[field] !== undefined) seen[field] = now[field];
     else delete seen[field];
@@ -250,8 +262,9 @@ export function refusalReason(body: unknown): string | null {
 }
 
 /** What made an Update wait, for the queue: the words' score when worth a look, and each picture on the edge. */
-export function whyOf(wording: WordingVerdict | null, edges: readonly { name: string; verdict: SafeSearchVerdict | null }[]): UpdateWhy {
+export function whyOf(wording: WordingVerdict | null, edges: readonly { name: string; verdict: SafeSearchVerdict | null }[], texts: TextsWhy | null = null): UpdateWhy {
   return {
+    texts,
     words: wordsWorthALook(wording) ? { sexual: wording!.sexual } : null,
     pictures: edges.map(({ name, verdict }) => ({
       name,
@@ -263,9 +276,15 @@ export function whyOf(wording: WordingVerdict | null, edges: readonly { name: st
 }
 
 /** The author's own fields on a list they read: whether an Update waits, and why the last one was refused. */
-export function authorMarks(data: { pendingUpdate?: unknown; updateRefused?: unknown }): { updateUnderReview?: true; updateRefused?: { reason: string; at: number } } {
+export function authorMarks(data: { pendingUpdate?: unknown; updateRefused?: unknown; cardNotes?: { version: number; show: boolean } }): {
+  updateUnderReview?: true;
+  updateRefused?: { reason: string; at: number };
+  /** Their choice of showing the cards' own texts (src/listNotes.ts); absent until they make one. */
+  ownNotes?: { version: number; show: boolean };
+} {
   const refused = readRefusedMark(data.updateRefused);
   return {
+    ...(data.cardNotes ? { ownNotes: { version: data.cardNotes.version, show: data.cardNotes.show } } : {}),
     ...(data.pendingUpdate ? { updateUnderReview: true as const } : {}),
     ...(refused !== null && !data.pendingUpdate ? { updateRefused: { reason: refused.reason, at: refused.at } } : {}),
   };

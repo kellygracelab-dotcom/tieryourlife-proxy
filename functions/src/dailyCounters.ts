@@ -13,7 +13,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { dayKey } from "./quota";
 
 /** Each holds one document per UTC day, with the day's counts by uid under it. */
-export const DAILY_COUNTERS = ["pictureSearches", "pictureWeb", "visionUsage", "reportUsage", "pictureUploads"] as const;
+export const DAILY_COUNTERS = ["pictureSearches", "pictureWeb", "visionUsage", "reportUsage", "pictureUploads", "wordingUsage"] as const;
 export const SEARCH_MISSES = "searchMisses";
 export const MISSES_KEEP_DAYS = 90;
 const DAY_MS = 86_400_000;

@@ -13,6 +13,7 @@
  */
 
 import { getFirestore } from "firebase-admin/firestore";
+import { removeListNotes } from "./listNotes";
 import { discardPublishedOrQueue } from "./publishedPictures";
 import { discardRankingsOf } from "./rankingRemains";
 import { notePurge, publishedFilesOf, realPurgeNoteTools, type WebCdnPurge } from "./webCdnPurge";
@@ -27,6 +28,8 @@ export interface UnpublishingTools {
   discardPictures(listId: string): Promise<void>;
   notePurge(purge: WebCdnPurge): Promise<void>;
   discardRankingsOf(listId: string): Promise<void>;
+  /** The texts its author showed on its cards (src/listNotes.ts). */
+  discardNotes(listId: string): Promise<void>;
 }
 
 export const unpublishingOf = (listId: string) => getFirestore().collection(UNPUBLISHINGS).doc(listId);
@@ -41,6 +44,7 @@ export async function finishUnpublishing(listId: string, tools: UnpublishingTool
   const ref = unpublishingOf(listId);
   const record = await ref.get();
   if (!record.exists) return false;
+  await tools.discardNotes(listId);
   let paths = record.get("paths") as string[] | undefined;
   if (!Array.isArray(paths)) {
     // Read once, before anything is deleted, and kept: a later run finds the folder empty.
@@ -83,5 +87,6 @@ export function realUnpublishingTools(): UnpublishingTools {
     discardPictures: (listId) => discardPublishedOrQueue(listId, "withdrawn"),
     notePurge: (purge) => notePurge(purge, realPurgeNoteTools(), { now: false }),
     discardRankingsOf,
+    discardNotes: removeListNotes,
   };
 }

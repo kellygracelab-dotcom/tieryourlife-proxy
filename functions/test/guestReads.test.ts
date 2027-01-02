@@ -10,7 +10,7 @@ const read = (path: string, query: Record<string, unknown> = {}, method = "GET")
 describe("public reads with App Check alone (28.11.2026)", () => {
   it("lets the feed, a list, the sections and the topics through", () => {
     // The function's own path ("/", "/{id}") and the Hosting-style one with its name first ("/lists/{id}").
-    for (const path of ["/", "/lists", `/${LIST}`, `/lists/${LIST}`, "/sections", "/lists/sections", "/lists/sections/street-food", "/topics", "/lists/topics", `/lists/topics/${LIST}`, "/lists/topics/t_1-x", `/lists/${LIST}/rankings`, "/lists/follow/AbCdEfGh12345678"]) {
+    for (const path of ["/", "/lists", `/${LIST}`, `/lists/${LIST}`, "/sections", "/lists/sections", "/lists/sections/street-food", "/topics", "/lists/topics", `/lists/topics/${LIST}`, "/lists/topics/t_1-x", `/lists/${LIST}/rankings`, `/lists/${LIST}/notes`, "/lists/follow/AbCdEfGh12345678"]) {
       assert.equal(read(path), true, path);
     }
     for (const query of [{ sort: "popular" }, { fresh: "1" }, { author: "u1" }, { topic: "t1", category: "games" }, { q: "cats", after: LIST }, { following: "0" }]) {
