@@ -15,6 +15,7 @@ import { markErased } from "./auth";
 import { notePurge, publishedFilesOf, realPurgeNoteTools } from "./webCdnPurge";
 import { PENDING_UPDATES } from "./updateReview";
 import { finishUnpublishing, realUnpublishingTools, UNPUBLISHINGS } from "./unpublishing";
+import { NOTES } from "./cardNotes";
 import { PUSH_TOKENS } from "./pushTokens";
 import { SEARCH_WAITS } from "./searchWaits";
 import { PUSH_SENDS } from "./ownerPush";
@@ -210,6 +211,7 @@ export async function eraseAccount(uid: string): Promise<void> {
   // Their boards, then the account document the balance lives on.
   await removeCollection(db.collection(ACCOUNTS).doc(uid).collection("boards"));
   await removeCollection(db.collection(ACCOUNTS).doc(uid).collection("plays"));
+  await removeCollection(db.collection(ACCOUNTS).doc(uid).collection(NOTES));
   await removeCollection(db.collection(ACCOUNTS).doc(uid).collection("started"));
   await removeCollection(db.collection(ACCOUNTS).doc(uid).collection("settings"));
   await db.collection(ACCOUNTS).doc(uid).delete();
@@ -365,7 +367,8 @@ async function removeCounted(follows: (typeof COUNTED_FOLLOWS)[number], uid: str
 
 async function removeCollection(collection: FirebaseFirestore.CollectionReference): Promise<void> {
   for (;;) {
-    const page = await collection.limit(BATCH).get();
+    // Names only: a page of an account's boards or card texts can be larger than the function's memory.
+    const page = await collection.select().limit(BATCH).get();
     if (page.empty) {
       return;
     }

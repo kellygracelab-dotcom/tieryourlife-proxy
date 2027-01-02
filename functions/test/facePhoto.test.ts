@@ -59,7 +59,7 @@ describe("the photo slot", () => {
     const slot = await keepUploadedPhoto("me", "up1", first, 1000);
     assert.deepEqual(slot, { pictureId: "up1", url: first, setAt: 1000 });
     const stored = fakes.db.get("accounts/me/settings/appearance") as Record<string, unknown>;
-    assert.deepEqual(settingsWire(stored), { colour: null, photo: slot });
+    assert.deepEqual(settingsWire(stored), { colour: null, photo: slot, noteCorner: null });
     assert.ok(!fakes.log.includes("deleteFile avatars/me/up1"));
   });
 
