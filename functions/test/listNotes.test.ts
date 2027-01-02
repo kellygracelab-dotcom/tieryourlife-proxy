@@ -11,6 +11,7 @@ import {
   MAX_HIDDEN,
   nextListNotes,
   NO_LIST_NOTES,
+  notesInAnswer,
   notesOnList,
   questionsOf,
   readChoice,
@@ -20,6 +21,7 @@ import {
   sameCards,
   sameListNotes,
   settleListNotes,
+  textsForStaff,
   UNITS_PER_DAY,
   UNITS_PER_MONTH,
   unitsOf,
@@ -68,9 +70,9 @@ describe("what a publication says of its cards' texts", () => {
 
   it("shows nothing of a new list unless it says so", () => {
     const publish = (one: SentNotes | null) => settleListNotes({ before: NO_LIST_NOTES, sent: one, isNew: true, previousItems: [], nextItems: [] });
-    assert.deepEqual(publish(null), { show: false, hidden: [], texts: [] });
+    assert.deepEqual(publish(null), { show: null, hidden: [], texts: [] });
     assert.deepEqual(publish(sent([text(0, "a")])).texts, []);
-    assert.deepEqual(publish(sent([text(0, "a")], { show: false })).texts, []);
+    assert.deepEqual(publish(sent([text(0, "a")], { show: false })), { show: false, hidden: [], texts: [] }, "a no given, and remembered");
     assert.deepEqual(publish(sent([text(0, "a"), text(1, "b")], { show: true, hide: ["b"] })), { show: true, hidden: ["b"], texts: [text(0, "a")] });
   });
 
@@ -91,7 +93,7 @@ describe("an Update of a client from before shown texts", () => {
 
   it("keeps what people see with the cards that stay, wherever they went, and adds nothing that waited", () => {
     const moved = [card("Heat"), card("New"), card("Dune")];
-    assert.deepEqual(settle(before, null, items, moved), { show: true, hidden: [], texts: [text(2, "a"), text(0, "c")] });
+    assert.deepEqual(settle(before, null, items, moved), { show: true, hidden: [], texts: [text(0, "c"), text(2, "a")] });
     assert.deepEqual(settle(before, null, items, [card("Alien")]).texts, []);
   });
 
@@ -166,14 +168,24 @@ describe("the author's choice by itself", () => {
     assert.deepEqual([off.shown, off.waiting], [[], []]);
     assert.deepEqual(nextListNotes(off, { ...off, show: true }).shown, [], "shown again only by an Update");
     assert.equal(nextListNotes(before, { ...before }), before, "nothing moved, so the version did not");
-    assert.equal(nextListNotes(before, { ...before }, true), before, "the same answer again");
   });
 
-  it("remembers a no given before anything was shown, and only a given one", () => {
-    const no = nextListNotes(NO_LIST_NOTES, { ...NO_LIST_NOTES }, true);
+  it("remembers a no given before anything was shown; hiding a card alone is not one", () => {
+    const after = (before: ListNotes, choice: Parameters<typeof chosen>[1]) => nextListNotes(before, { ...before, ...(chosen(before, choice) as Pick<ListNotes, "show" | "hidden">) });
+    const no = after(NO_LIST_NOTES, less(true));
     assert.deepEqual(notesOnList(no), { version: 1, show: false, cards: [] });
-    assert.equal(nextListNotes(no, { ...no }, true), no);
+    assert.equal(after(no, less(true)), no);
+    const hid = after(NO_LIST_NOTES, less(false, ["a"]));
+    assert.deepEqual([hid.version, hid.show, hid.hidden], [1, null, ["a"]]);
+    assert.deepEqual(nextListNotes(hid, { ...hid, shown: [text(1, "b")] }).shown, [], "unsaid shows nothing");
     assert.equal(nextListNotes(NO_LIST_NOTES, { ...NO_LIST_NOTES }), NO_LIST_NOTES);
+  });
+
+  it("gives staff an Update's texts beside what people see on the same card now, wherever it moved", () => {
+    const waits = notes({ hidden: ["h"], shown: [text(0, "a", "before"), text(1, "b")], waiting: [text(1, "a", "after"), text(0, "b"), text(2, "c")] });
+    assert.deepEqual(textsForStaff(waits), [{ at: 1, text: "after", was: "before" }, { at: 0, text: "words of b", was: "words of b" }, { at: 2, text: "words of c", was: null }]);
+    assert.deepEqual(notesInAnswer(waits), { notes: { version: 3, show: true, cards: [0, 1, 2], hidden: ["h"] } });
+    assert.deepEqual(notesInAnswer(NO_LIST_NOTES), {});
   });
 });
 
@@ -212,7 +224,7 @@ describe("where they are kept", () => {
   });
 
   it("are nothing for a list nobody chose anything for, and nothing is written for it", async () => {
-    const same = await write({ show: false, hidden: [], shown: [], waiting: null });
+    const same = await write({ show: null, hidden: [], shown: [], waiting: null });
     assert.equal(same, NO_LIST_NOTES);
     assert.deepEqual(kept(), []);
     assert.equal(notesOnList(same), undefined);

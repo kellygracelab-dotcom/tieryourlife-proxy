@@ -276,11 +276,11 @@ export function whyOf(wording: WordingVerdict | null, edges: readonly { name: st
 }
 
 /** The author's own fields on a list they read: whether an Update waits, and why the last one was refused. */
-export function authorMarks(data: { pendingUpdate?: unknown; updateRefused?: unknown; cardNotes?: { version: number; show: boolean } }): {
+export function authorMarks(data: { pendingUpdate?: unknown; updateRefused?: unknown; cardNotes?: { version: number; show: boolean | null } }): {
   updateUnderReview?: true;
   updateRefused?: { reason: string; at: number };
-  /** Their choice of showing the cards' own texts (src/listNotes.ts); absent until they make one. */
-  ownNotes?: { version: number; show: boolean };
+  /** Their choice of showing the cards' own texts (src/listNotes.ts); absent, or null, until they make one. */
+  ownNotes?: { version: number; show: boolean | null };
 } {
   const refused = readRefusedMark(data.updateRefused);
   return {

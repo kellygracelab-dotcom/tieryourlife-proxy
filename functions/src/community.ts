@@ -345,6 +345,7 @@ import {
   MAX_HIDDEN,
   nextListNotes,
   NO_LIST_NOTES,
+  notesInAnswer,
   notesOnList,
   placesOf,
   readChoice,
@@ -353,7 +354,9 @@ import {
   removeListNotes,
   sameListNotes,
   settleListNotes,
+  textsForStaff,
   writeListNotes,
+  type ListNotes,
   type NotesOnList,
   type ShownText,
 } from "./listNotes";
@@ -3506,7 +3509,7 @@ async function chooseNotes(response: Response, identity: Identity, id: string, b
     const next = chosen(before, choice.value);
     if (next === "full") return "full" as const;
     if (next === "changed") return { changed: true, notes: before };
-    const notes = nextListNotes(before, { ...before, ...next }, choice.value.kind === "less" ? choice.value.off : choice.value.on);
+    const notes = nextListNotes(before, { ...before, ...next });
     if (notes.version === before.version) return { changed: false, notes };
     writeListNotes(transaction, id, identity.uid, before, notes);
     transaction.update(listRef, { cardNotes: notesOnList(notes) });
@@ -3655,7 +3658,7 @@ async function publish(
   // What was sent, so the same Update sent again after a lost answer is known (26.11.2026).
   const sentKey = createHash("sha256").update(JSON.stringify(body ?? null)).digest("hex");
   const again = existingId === null ? null : updatedBefore(previous, updateKey, sentKey);
-  if (again !== null && existingId !== null && previous !== null) return updatedAlready(response, existingId, previous, pendingBefore !== null, again);
+  if (again !== null && existingId !== null && previous !== null) return updatedAlready(response, existingId, previous, pendingBefore !== null, again, approved?.cardNotes ? await listNotesNow(existingId) : NO_LIST_NOTES);
 
   const decision = decidePublish({
     body,
@@ -3795,7 +3798,7 @@ async function publish(
     // The author's own photographs compared by their copies are the same only while the copy is of the version in their folder.
     const used = new Map([...ownCopiesNow].filter(([id]) => decision.draft.items.some((item) => item.pictureId === id && item.imageUrl === null) || (decision.draft.coverPictureId === id && decision.draft.coverImageUrl === null)));
     if (sameListNotes(notesBefore, sentNotes.value, notesAsked) && sameByMeaning(sent, previous, moved) && (used.size === 0 || await ownCopiesCurrent(identity.uid, used))) {
-      return unchangedUpdate(response, existingId, approved, previous, pendingBefore !== null);
+      return unchangedUpdate(response, existingId, approved, previous, pendingBefore !== null, notesBefore);
     }
     if (baseRevision === null) return listDiffers(response, "baseUnknown", existingId, previous, approved, identity);
     if (staleForAuthor(baseRevision, previous, refusedBefore)) return listDiffers(response, "conflict", existingId, previous, approved, identity);
@@ -4114,7 +4117,8 @@ async function publish(
       await collection.doc(existingId).update({ underReview: true });
     }
     let revision = 0;
-    let notesAfter: PublishedNotes | null = null;
+    // The cards' own texts as this leaves them, or as the answer given again finds them.
+    let notesAfter = NO_LIST_NOTES;
     // The same Update, written by its first sending: its answer is given again.
     const writtenBefore: { stored: StoredList | null; waiting: boolean; revision: number } = { stored: null, waiting: false, revision: 0 };
     const earlier = await db.runTransaction(async (transaction) => {
@@ -4134,6 +4138,7 @@ async function publish(
       const pendingNow = pendingRef === null ? null : readPendingUpdate((await transaction.get(pendingRef)).data());
       const refusedNow = readRefusedMark(current?.updateRefused);
       const notesNow = existingId && (current?.cardNotes !== undefined || sentNotes.value !== null) ? await readListNotes(transaction, existingId) : NO_LIST_NOTES;
+      notesAfter = notesNow;
       const settledNotes = settleListNotes({
         before: notesNow, sent: sentNotes.value, isNew: !existingId, previousItems: (current as StoredList | null)?.items ?? [], nextItems: document.items,
       });
@@ -4181,9 +4186,9 @@ async function publish(
         hidden: settledNotes.hidden,
         shown: holdThis ? notesNow.shown : textsNow,
         waiting: holdThis && notesNow.version > 0 ? textsNow : null,
-      }, !existingId && sentNotes.value?.show !== undefined);
+      });
       const cardNotes = notesOnList(notesNext);
-      notesAfter = cardNotes === undefined ? null : { version: cardNotes.version, show: cardNotes.show, cards: placesOf(textsNow) };
+      notesAfter = notesNext;
       const fields = {
         ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
         ...(cardNotes === undefined ? {} : { cardNotes }),
@@ -4317,12 +4322,12 @@ async function publish(
       return null;
     }
     if (earlier === UPDATED_ALREADY) {
-      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting, writtenBefore.revision);
+      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting, writtenBefore.revision, notesAfter);
       return null;
     }
     if (earlier !== null && typeof earlier === "object" && "changed" in earlier) {
       const { changed, approvedNow, same } = earlier as { changed: StoredList; approvedNow: StoredList; same: boolean };
-      if (existingId !== null && same) unchangedUpdate(response, existingId, approvedNow, changed, pendingNowOf(changed));
+      if (existingId !== null && same) unchangedUpdate(response, existingId, approvedNow, changed, pendingNowOf(changed), notesAfter);
       else if (existingId !== null) listDiffers(response, baseRevision === null ? "baseUnknown" : "conflict", existingId, changed, approvedNow, identity);
       return null;
     }
@@ -4344,12 +4349,12 @@ async function publish(
       answerRepeat(response, earlier);
       return null;
     }
-    return { document, topicId, addresses, revision, holdThis, adoption, notesAfter: notesAfter as PublishedNotes | null };
+    return { document, topicId, addresses, revision, holdThis, adoption, notesAfter };
   });
   if (stored === null) return;
   clock.mark("written");
   const { document, topicId, addresses, revision, holdThis } = stored;
-  const dropped = { ...(outside.dropped > 0 ? { droppedPictures: outside.dropped } : {}), ...(stored.notesAfter === null ? {} : { notes: stored.notesAfter }) };
+  const dropped = { ...(outside.dropped > 0 ? { droppedPictures: outside.dropped } : {}), ...notesInAnswer(stored.notesAfter) };
   if (holdThis && existingId) {
     return await answerHeldUpdate(response, {
       listId: existingId,
@@ -4456,17 +4461,9 @@ const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist
  * [waiting]: it was held for staff, and still is. [writtenAt]: the revision it wrote; the list's own when only
  * its pictures' addresses moved since, which leaves the content that Update's.
  */
-function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number): void {
+function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number, notes: ListNotes): void {
   const revision = writtenAt >= contentRevisionOf(stored) ? revisionOf(stored) : writtenAt;
-  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...notesSeen(stored), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
-}
-
-/** What a publication's answer says of its cards' texts: the choice as the server has it, and the cards whose texts went out or wait. */
-type PublishedNotes = NotesOnList;
-
-/** The same of a list as its author sees it. */
-function notesSeen(seen: Pick<StoredList, "cardNotes">): { notes?: PublishedNotes } {
-  return seen.cardNotes ? { notes: seen.cardNotes } : {};
+  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...notesInAnswer(notes), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
 }
 
 /** Whether a list as its author sees it is a waiting Update (`asAuthorSees` over a `pendingUpdate`). */
@@ -4475,14 +4472,14 @@ function pendingNowOf(seen: StoredList): boolean {
 }
 
 /** An Update that says what the list already says ([seen], as its author sees it): nothing was written. */
-function unchangedUpdate(response: Response, id: string, approved: StoredList, seen: StoredList, waiting: boolean): void {
+function unchangedUpdate(response: Response, id: string, approved: StoredList, seen: StoredList, waiting: boolean, notes: ListNotes): void {
   response.status(200).json({
     id,
     topicId: seen.topicId ?? null,
     underReview: approved.underReview === true,
     revision: revisionOf(seen),
     outcome: "unchanged",
-    ...notesSeen(seen),
+    ...notesInAnswer(notes),
     ...(awaitsApproval(approved) ? { awaitingApproval: true } : {}),
     ...(waiting ? { updateUnderReview: true } : {}),
   });
@@ -4529,7 +4526,7 @@ async function answerHeldUpdate(response: Response, held: {
   revision: number;
   topicId: string | null;
   underReview: boolean;
-  dropped: { droppedPictures?: number; notes?: PublishedNotes };
+  dropped: { droppedPictures?: number } & ReturnType<typeof notesInAnswer>;
   approved: StoredList;
   replaced: PendingUpdate | null;
   shown: (string | null)[];
@@ -7356,7 +7353,7 @@ async function readHeldUpdate(response: Response, identity: Identity, listId: st
     why: pending.why,
     before: detailOf(listId, approved, identity, null),
     after,
-    notes: { before: textsFor(notes.shown), after: textsFor(notes.waiting ?? []) },
+    notes: { before: textsFor(notes.shown), after: textsForStaff(notes) },
     publishedBy: publishedByFor(approved, role === "owner"),
   });
 }

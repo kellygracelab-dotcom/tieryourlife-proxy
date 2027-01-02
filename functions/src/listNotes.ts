@@ -40,19 +40,20 @@ export interface ShownText {
 export interface ListNotes {
   /** Moves with every change below; 0 for a list nobody chose anything for. */
   version: number;
-  show: boolean;
+  /** Null until the author says: shown to nobody, as false, but the clients still ask once. */
+  show: boolean | null;
   hidden: readonly string[];
   shown: readonly ShownText[];
   /** Null while no Update with texts waits. */
   waiting: readonly ShownText[] | null;
 }
 
-export const NO_LIST_NOTES: ListNotes = { version: 0, show: false, hidden: [], shown: [], waiting: null };
+export const NO_LIST_NOTES: ListNotes = { version: 0, show: null, hidden: [], shown: [], waiting: null };
 
 /** On `publishedLists/{id}.cardNotes`. */
 export interface NotesOnList {
   version: number;
-  show: boolean;
+  show: boolean | null;
   cards: number[];
 }
 
@@ -66,6 +67,9 @@ export interface SentNotes {
 
 export type Read<T> = { ok: true; value: T } | { ok: false; reason: "invalid" | "too_large"; detail: string };
 const invalid = (detail: string) => ({ ok: false, reason: "invalid", detail }) as const;
+
+/** By the cards' places, so the same texts are the same whatever order they came in. */
+const inOrder = (texts: ShownText[]): ShownText[] => texts.sort((a, b) => a.at - b.at);
 
 /** Card uids in a body; null when it is not a list of them. */
 function uidsOf(value: unknown): string[] | null {
@@ -101,7 +105,7 @@ export function readSentNotes(raw: unknown, itemCount: number): Read<SentNotes |
   if (toParts(texts).reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0) > MAX_LIST_NOTES_BYTES) {
     return { ok: false, reason: "too_large", detail: "Too much text on the cards" };
   }
-  return { ok: true, value: { ...(show === undefined ? {} : { show }), cards: texts, hide: hidden } };
+  return { ok: true, value: { ...(show === undefined ? {} : { show }), cards: inOrder(texts), hide: hidden } };
 }
 
 /** What a choice sent by itself asks: to show less, taken whatever the sender knew, or more, only over the version it saw. */
@@ -126,17 +130,17 @@ type Choosing = Pick<ListNotes, "show" | "hidden">;
 export function chosen(before: ListNotes, choice: Choice): Choosing | "changed" | "full" {
   if (choice.kind === "less") {
     const hidden = [...new Set([...before.hidden, ...choice.hide])];
-    return hidden.length > MAX_HIDDEN ? "full" : { show: before.show && !choice.off, hidden };
+    return hidden.length > MAX_HIDDEN ? "full" : { show: choice.off ? false : before.show, hidden };
   }
   const back = new Set(choice.unhide);
-  const next = { show: before.show || choice.on, hidden: before.hidden.filter((card) => !back.has(card)) };
+  const next = { show: choice.on ? true : before.show, hidden: before.hidden.filter((card) => !back.has(card)) };
   const same = next.show === before.show && next.hidden.length === before.hidden.length;
   return same || choice.version === before.version ? next : "changed";
 }
 
 const open = (choice: Choosing) => {
   const hidden = new Set(choice.hidden);
-  return (one: ShownText) => choice.show && !hidden.has(one.card);
+  return (one: ShownText) => choice.show === true && !hidden.has(one.card);
 };
 
 /**
@@ -153,7 +157,7 @@ export function settleListNotes(input: {
 }): Choosing & { texts: ShownText[] } {
   const { before, sent } = input;
   const choice = {
-    show: input.isNew ? sent?.show === true : before.show,
+    show: input.isNew ? sent?.show ?? null : before.show,
     hidden: [...new Set([...before.hidden, ...(sent?.hide ?? [])])],
   };
   if (sent !== null) return { ...choice, texts: sent.cards.filter(open(choice)) };
@@ -161,10 +165,10 @@ export function settleListNotes(input: {
   const places = sameCards(input.previousItems, input.nextItems);
   return {
     ...choice,
-    texts: before.shown.filter(open(choice)).flatMap((one) => {
+    texts: inOrder(before.shown.filter(open(choice)).flatMap((one) => {
       const at = places.get(one.at);
       return at === undefined ? [] : [{ ...one, at }];
-    }),
+    })),
   };
 }
 
@@ -263,8 +267,9 @@ export async function readListNotes(transaction: Transaction, listId: string): P
   const version = doc.get("version");
   if (!Array.isArray(hidden) || typeof version !== "number") throw unavailable();
   const waits = doc.get("waits") === true;
+  const show: unknown = doc.get("show");
   const [shown, waiting] = await Promise.all([textsOf("s", countOf(doc.get("shownParts"))), textsOf("w", countOf(doc.get("waitingParts")))]);
-  return { version, show: doc.get("show") === true, hidden: hidden as string[], shown, waiting: waits ? waiting : null };
+  return { version, show: typeof show === "boolean" ? show : null, hidden: hidden as string[], shown, waiting: waits ? waiting : null };
 }
 
 /** The same outside a transaction that writes: one consistent reading. */
@@ -272,21 +277,28 @@ export function listNotesNow(listId: string): Promise<ListNotes> {
   return getFirestore().runTransaction((transaction) => readListNotes(transaction, listId), { readOnly: true });
 }
 
-/**
- * [next] as it may stand: what is closed is in neither set, and the version moves when anything does. It also
- * moves from 0 when the author has just said whether to show them ([decided]), be it "no": a no is remembered too.
- */
-export function nextListNotes(before: ListNotes, next: Omit<ListNotes, "version">, decided = false): ListNotes {
+/** [next] as it may stand: what is closed is in neither set, and the version moves when anything does. */
+export function nextListNotes(before: ListNotes, next: Omit<ListNotes, "version">): ListNotes {
   const may = open(next);
   const settled = { show: next.show, hidden: next.hidden, shown: next.shown.filter(may), waiting: next.waiting?.filter(may) ?? null };
   const { version, ...was } = before;
-  const same = JSON.stringify(settled) === JSON.stringify({ show: was.show, hidden: was.hidden, shown: was.shown, waiting: was.waiting });
-  return same && !(decided && version === 0) ? before : { ...settled, version: version + 1 };
+  return JSON.stringify(settled) === JSON.stringify({ show: was.show, hidden: was.hidden, shown: was.shown, waiting: was.waiting }) ? before : { ...settled, version: version + 1 };
 }
 
 /** What the list carries of them; undefined while nothing was ever chosen. */
 export function notesOnList(notes: ListNotes): NotesOnList | undefined {
   return notes.version === 0 ? undefined : { version: notes.version, show: notes.show, cards: placesOf(notes.shown) };
+}
+
+/** What a publication's answer tells its author: the choice as the server has it, and the cards whose texts went out, or wait. */
+export function notesInAnswer(notes: ListNotes): { notes?: NotesOnList & { hidden: readonly string[] } } {
+  return notes.version === 0 ? {} : { notes: { version: notes.version, show: notes.show, cards: placesOf(notes.waiting ?? notes.shown), hidden: notes.hidden } };
+}
+
+/** An Update's texts as staff judge them: beside each, what people see on that card now, null for a new one. */
+export function textsForStaff(notes: ListNotes): { at: number; text: string; was: string | null }[] {
+  const now = new Map(notes.shown.map((one) => [one.card, one.text]));
+  return (notes.waiting ?? []).map(({ at, card, text }) => ({ at, text, was: now.get(card) ?? null }));
 }
 
 export const placesOf = (texts: readonly ShownText[]): number[] => texts.map((one) => one.at).sort((a, b) => a - b);

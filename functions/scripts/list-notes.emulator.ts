@@ -62,7 +62,7 @@ describe("the card texts a published list shows, under the demo emulators", () =
     const secret = `seen in one place only ${mark}`;
     const draft = list("Shown texts", ["Dune", "Alien"]);
     const { id, body } = await publish({ ...draft, notes: { show: true, cards: [one(0, "a", secret)] } });
-    assert.deepEqual(body.notes, { version: 1, show: true, cards: [0] });
+    assert.deepEqual(body.notes, { version: 1, show: true, cards: [0], hidden: [] });
     const opened = await call(guest, "GET", `/lists/${id}`);
     assert.deepEqual(opened.body.notes, { version: 1, cards: [0] });
     assert.equal(opened.body.ownNotes, undefined, "the choice itself is its author's");
@@ -102,7 +102,7 @@ describe("the card texts a published list shows, under the demo emulators", () =
     assert.equal(paths["a refusal"]!.status, 400);
     assert.match(String(paths["a refusal"]!.body.detail), /^notes/);
     for (const path of ["a person's ranking", "a saved copy", "a report"]) assert.ok(paths[path]!.status < 300, `${path}: ${JSON.stringify(paths[path]!.body)}`);
-    const row = (paths["the reports"]!.body.lists as { listId: string; noteCards: number }[] | undefined)?.find((found) => found.listId === id);
+    const row = (paths["the reports"]!.body.reports as { listId: string; noteCards: number }[] | undefined)?.find((found) => found.listId === id);
     assert.equal(row?.noteCards, 1, "staff see how many cards have one");
     assert.deepEqual(await holding(secret), [`listNotes/${id}~s0`]);
   });
@@ -119,14 +119,16 @@ describe("the card texts a published list shows, under the demo emulators", () =
     assert.deepEqual([no.status, no.body], [200, { version: 1, show: false, hidden: [] }]);
     assert.deepEqual((await read(author, id)).ownNotes, { version: 1, show: false }, "a no is remembered, so nobody asks again");
     assert.equal((await read(guest, id)).ownNotes, undefined);
-    assert.equal((await publish({ ...list("Said no", ["Dune"]), notes: { show: false, cards: [] } })).body.notes !== undefined, true, "a no in the first window is a choice too");
+    assert.deepEqual((await publish({ ...list("Said no", ["Dune"]), notes: { show: false, cards: [] } })).body.notes, { version: 1, show: false, cards: [], hidden: [] }, "a no in the first window is a choice too");
+    const unsaid = await publish(list("Only hidden", ["Dune"]));
+    assert.deepEqual((await choose(unsaid.id, { hide: ["a"] })).body, { version: 1, show: null, hidden: ["a"] }, "hiding a card is not a no");
   });
 
   it("survive an old client's Update with the cards that stay, which adds none and resets nothing", async () => {
     const { id } = await publish({ ...list("Old client", ["Dune", "Alien", "Heat"]), notes: { show: true, cards: [one(0, "a", "on Dune"), one(1, "b", "on Alien"), one(2, "c", "on Heat")] } });
     assert.equal((await choose(id, { hide: ["c"] })).status, 200);
     const answer = await update(id, list("Old client", ["Heat", "New", "Dune"]));
-    assert.deepEqual(answer.notes, { version: 3, show: true, cards: [2] });
+    assert.deepEqual(answer.notes, { version: 3, show: true, cards: [2], hidden: ["c"] });
     assert.deepEqual(await seen(id), [[2, "on Dune"]]);
     const own = await notesOf(author, id);
     assert.deepEqual([own.show, own.hidden], [true, ["c"]]);
@@ -199,9 +201,9 @@ describe("the card texts a published list shows, under the demo emulators", () =
       const queue = (await call(owner, "GET", "/lists/admin/updates")).body;
       assert.equal(JSON.stringify(queue).includes(doubtful), false);
       assert.deepEqual((queue.updates as { id: string; why: { texts: unknown; words: unknown } }[]).find((row) => row.id === id)?.why, { texts: { sexual: 0.7, unchecked: false }, words: null, pictures: [] });
-      const both = (await call(owner, "GET", `/lists/admin/updates/${id}`)).body.notes as { before: unknown[]; after: unknown[] };
+      const both = (await call(owner, "GET", `/lists/admin/updates/${id}`)).body.notes as { before: unknown[]; after: { at: number; was: string | null }[] };
       assert.deepEqual(both.before, [{ at: 0, text: "calm one" }]);
-      assert.equal(both.after.length, 3);
+      assert.deepEqual(both.after.map(({ at, was }) => [at, was]), [[0, "calm one"], [1, null], [2, null]]);
       assert.deepEqual(await holding(doubtful), [`listNotes/${id}~w0`]);
 
       assert.equal((await choose(id, { hide: ["c"] })).status, 200);
@@ -236,7 +238,7 @@ describe("the card texts a published list shows, under the demo emulators", () =
 
   it("of a new list put it before staff, and are not read by others while it is hidden", async () => {
     const { id } = await publish({ ...list("Queue texts", ["Dune"]), notes: { show: true, cards: [one(0, "a", "e2e-worth-a-look and more")] } });
-    const rows = (await call(owner, "GET", "/lists/reports")).body.lists as { listId: string; noteCards: number; notes: string[] }[];
+    const rows = (await call(owner, "GET", "/lists/reports")).body.reports as { listId: string; noteCards: number; notes: string[] }[];
     const row = rows.find((found) => found.listId === id);
     assert.deepEqual([row?.noteCards, row?.notes], [1, ["Card texts"]]);
     await db.doc(`publishedLists/${id}`).update({ underReview: true });
@@ -249,7 +251,7 @@ describe("the card texts a published list shows, under the demo emulators", () =
   });
 
   it("go with the card, the list and the account; published again, the list shows none", async () => {
-    const text = `goes away ${mark}`;
+    const text = `soon gone ${mark}`;
     const body = list("Goes away", ["Dune", "Alien"]);
     const first = await publish({ ...body, notes: { show: true, cards: [one(0, "a", text), one(1, "b", `kept ${text}`)] } });
     await update(first.id, { ...list("Goes away", ["Alien"]), notes: { cards: [one(0, "b", "kept")] } });
