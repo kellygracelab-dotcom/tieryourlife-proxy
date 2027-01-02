@@ -30,9 +30,10 @@ export const MAX_NOTES_PART_BYTES = 700_000;
 
 export const NOTES = "notes";
 
-/** On a board's document: how many documents hold its texts, and the revision that wrote them. */
+/** On a board's document: how many documents hold its texts, how many cards have one, and the revision that wrote them. */
 export interface NotesMark {
   parts: number;
+  cards: number;
   version: number;
 }
 
@@ -167,7 +168,7 @@ export function writeNotes(
   if (stored.mark !== undefined && parts.length === stored.parts.length && parts.every((part, at) => part === stored.parts[at])) return stored.mark;
   parts.forEach((part, at) => transaction.set(partRef(board, at), { board: board.id, version: revision, notes: part }));
   for (let at = parts.length; at < (stored.mark?.parts ?? 0); at += 1) transaction.delete(partRef(board, at));
-  return parts.length === 0 ? undefined : { parts: parts.length, version: revision };
+  return parts.length === 0 ? undefined : { parts: parts.length, cards: notes.size, version: revision };
 }
 
 /** The texts go with their board. */

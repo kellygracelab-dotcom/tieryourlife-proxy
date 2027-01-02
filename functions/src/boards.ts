@@ -166,7 +166,7 @@ export function toFullBoard(id: string, data: BoardDocument, nowMs: number = Dat
  * two hundred boards to find that none of them changed is the thing this
  * avoids.
  */
-function toIndexEntry(id: string, data: BoardDocument) {
+export function toIndexEntry(id: string, data: BoardDocument) {
   return {
     uid: id,
     revision: data.revision,
@@ -178,6 +178,8 @@ function toIndexEntry(id: string, data: BoardDocument) {
     title: data.title ?? "",
     itemCount: data.items?.filter((item) => item.deletedAt === null).length ?? 0,
     ...(favouriteOf(data) ?? {}),
+    // How many cards have a text: a device updated to a version that knows them reads again the boards it took without.
+    ...(data.separateNotes === undefined ? {} : { notes: data.separateNotes.cards }),
   };
 }
 

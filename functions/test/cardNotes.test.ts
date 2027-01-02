@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { install, type Fakes } from "./fakeFirebase";
 import type { Identity } from "../src/auth";
-import { forget, readOne, write } from "../src/boards";
+import { forget, readOne, toIndexEntry, write } from "../src/boards";
 import { MAX_NOTE_LENGTH, MAX_NOTES_BYTES, MAX_NOTES_PART_BYTES, notesFromParts, notesToParts, readNote, settleNotes, type CardNote } from "../src/cardNotes";
 import { eraseAccount } from "../src/erase";
 import { decidePublish, settle } from "../src/publishing";
@@ -84,6 +84,7 @@ async function read(): Promise<{ revision: number; fingerprint: string; items: (
   return answer.body as never;
 }
 const textsOf = (board: { items: (Sent & { note?: CardNote })[] }) => Object.fromEntries(board.items.filter((item) => item.note).map((item) => [item.uid, item.note!.text]));
+const indexed = () => toIndexEntry("b1", fakes.db.get(BOARD) as never) as Record<string, unknown>;
 const noteDocs = () => [...fakes.db.docs.keys()].filter((path) => path.startsWith("accounts/u1/notes/"));
 
 describe("the shared examples of a text in a board's fingerprint", () => {
@@ -192,6 +193,21 @@ describe("texts on an account's board", () => {
     await put(body([{ uid: "a", title: "Renamed", note: note("two") }], { basedOn: 2, fingerprint: "f3" }));
     assert.equal(written(), 2);
     assert.deepEqual(textsOf(await read()), { a: "two" });
+  });
+
+  it("are counted in the index, where a phone just updated sees which boards it took without them", async () => {
+    await put(body([{ uid: "a", note: note(SECRET) }, { uid: "b", note: note("two"), deletedAt: T0 }, { uid: "c" }], { fingerprint: "f1" }));
+    assert.equal(indexed().notes, 2);
+    assert.equal(JSON.stringify(indexed()).includes(SECRET), false);
+    await put(body([{ uid: "a" }, { uid: "b" }, { uid: "c" }], { basedOn: 1, fingerprint: "old" }));
+    assert.equal(indexed().notes, 2);
+    await put(body([{ uid: "a", note: null }, { uid: "b", note: note("two") }], { basedOn: 2 }));
+    assert.equal(indexed().notes, 1);
+    await put(body([{ uid: "b", note: null }], { basedOn: 3 }));
+    assert.equal("notes" in indexed(), false);
+    await put(body([{ uid: "b", note: note("again") }], { basedOn: 4 }));
+    await answered((response) => forget(response, me, "b1", "cloud"));
+    assert.equal("separateNotes" in fakes.db.get(BOARD)!, false);
   });
 
   it("go with a card that left the board for good, and with the board", async () => {

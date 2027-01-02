@@ -57,7 +57,9 @@ describe("a text of one's own on a card, under the demo emulators", () => {
     assert.equal(JSON.stringify(stale.body.board).includes(SECRET), true);
     assert.equal((await call(token, "PUT", `/boards/${id}`, board([{ uid: "a", note: note(SECRET) }, { uid: "b", note: null }], { basedOn: 2, fingerprint: "new-2" }))).body.revision, 3);
     assert.deepEqual((await load()).items.map((item) => item.note?.text), [SECRET, undefined]);
-    assert.equal(JSON.stringify((await call(token, "GET", "/boards")).body).includes(SECRET), false);
+    const index = (await call(token, "GET", "/boards")).body as { boards: { uid: string; notes?: number }[] };
+    assert.equal(index.boards.find((entry) => entry.uid === id)?.notes, 1);
+    assert.equal(JSON.stringify(index).includes(SECRET), false);
   });
 
   it("keeps a board whose texts weigh many times the board's own limit", async () => {
