@@ -95,6 +95,8 @@ export interface ListStanding {
   authorPhotoUrl: string | null;
   /** Published without a name: its author goes only to the owner. */
   anonymous: boolean;
+  /** How many of its cards show a text of the author's own (src/listNotes.ts). */
+  noteCards?: number;
 }
 
 export interface QueuedList {
@@ -114,6 +116,7 @@ export interface QueuedList {
   newestAtMs: number;
   hidden: boolean;
   reviewed: boolean;
+  noteCards: number;
 }
 
 /**
@@ -142,6 +145,7 @@ export function groupReports(
         authorUid: null,
         authorPhotoUrl: null,
         anonymous: false,
+        noteCards: 0,
       };
       return {
         listId: newest[0].listId,
@@ -157,6 +161,7 @@ export function groupReports(
         newestAtMs: newest[0].createdAtMs,
         hidden: known.hidden,
         reviewed: known.reviewed,
+        noteCards: known.noteCards ?? 0,
       };
     })
     .sort((a, b) => {

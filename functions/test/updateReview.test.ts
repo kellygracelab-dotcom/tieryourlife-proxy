@@ -167,8 +167,8 @@ describe("an Update held for staff (29.11.2026)", () => {
   });
 
   it("says why for the queue: the words' score only when worth a look, each picture with Vision's words", () => {
-    assert.deepEqual(whyOf(words(0.7), [{ name: "p_1", verdict: EDGE }]), { words: { sexual: 0.7 }, pictures: [{ name: "p_1", adult: "POSSIBLE", racy: "UNLIKELY", violence: "VERY_UNLIKELY" }] });
-    assert.deepEqual(whyOf(words(0.2), [{ name: "p_2", verdict: null }]), { words: null, pictures: [{ name: "p_2", adult: "UNKNOWN", racy: "UNKNOWN", violence: "UNKNOWN" }] });
+    assert.deepEqual(whyOf(words(0.7), [{ name: "p_1", verdict: EDGE }]), { texts: null, words: { sexual: 0.7 }, pictures: [{ name: "p_1", adult: "POSSIBLE", racy: "UNLIKELY", violence: "VERY_UNLIKELY" }] });
+    assert.deepEqual(whyOf(words(0.2), [{ name: "p_2", verdict: null }]), { texts: null, words: null, pictures: [{ name: "p_2", adult: "UNKNOWN", racy: "UNKNOWN", violence: "UNKNOWN" }] });
   });
 
   it("tells the author only: waiting while it waits, the refusal's reason until they publish again", () => {
@@ -179,7 +179,7 @@ describe("an Update held for staff (29.11.2026)", () => {
   });
 
   it("reads back what it stores, and nothing that is not a waiting Update", () => {
-    const stored = pending({ edgeNames: ["p_1"], why: { words: null, pictures: [{ name: "p_1", adult: "POSSIBLE", racy: "UNLIKELY", violence: "UNLIKELY" }] } });
+    const stored = pending({ edgeNames: ["p_1"], why: { texts: null, words: null, pictures: [{ name: "p_1", adult: "POSSIBLE", racy: "UNLIKELY", violence: "UNLIKELY" }] } });
     assert.deepEqual(readPendingUpdate(JSON.parse(JSON.stringify(stored))), stored);
     assert.equal(readPendingUpdate({ listId: "L" }), null);
     assert.equal(readPendingUpdate(undefined), null);

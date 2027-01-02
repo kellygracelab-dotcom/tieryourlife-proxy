@@ -317,7 +317,7 @@ import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
 import { contentRevisionOf, contentWritten, keptContentRevision, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
 import { sameByMeaning } from "./sameList";
-import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
+import { fileWordingConcernOn, hideAfterReports, type LateMark } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
   approvalWrite,
@@ -336,7 +336,33 @@ import {
   whyOf,
   wordingWithin,
   type PendingUpdate,
+  type TextsWhy,
 } from "./updateReview";
+import {
+  checkTexts,
+  chosen,
+  listNotesNow,
+  listNotesRefs,
+  markTextsJudged,
+  MAX_HIDDEN,
+  nextListNotes,
+  NO_LIST_NOTES,
+  notesInAnswer,
+  notesOnList,
+  placesOf,
+  readChoice,
+  readListNotes,
+  readSentNotes,
+  removeListNotes,
+  sameListNotes,
+  settleListNotes,
+  textsForStaff,
+  textsToAsk,
+  writeListNotes,
+  type ListNotes,
+  type NotesOnList,
+  type ShownText,
+} from "./listNotes";
 import { catalogueSourceOf, catalogueTitleCredit, commonsFileOf, copySourceOf, manualOf, type CatalogueCredit, type CommonsDetails, type ManualAttribution } from "./pictureAttribution";
 import { FOCUS_RANGE, readFocus, type CoverFocus } from "./coverFocus";
 import { LIST_SOURCE_RULE, readListSource, type ListSource } from "./listSource";
@@ -411,6 +437,8 @@ const VERBS = ["report", "takedown", "dismiss", "taken", "move", "approve"];
 /** Paths that are not about one list: topics and the people who may decide them. */
 const TOPICS_PATH = "topics";
 const MODERATORS_PATH = "moderators";
+/** The author's own texts on a list's cards (src/listNotes.ts, 02.01.2027). */
+const NOTES_PATH = "notes";
 const RANKINGS_PATH = "rankings";
 const SECTIONS_PATH = "sections";
 const PROPOSALS_PATH = "proposals";
@@ -621,6 +649,8 @@ interface StoredList {
   basedOn?: BasedOn | null;
   /** Published without the author's name; the author is still stored, for owning it. */
   anonymous?: boolean;
+  /** Which cards show a text of the author's own; the texts are kept apart (src/listNotes.ts). Absent until a choice is made. */
+  cardNotes?: NotesOnList;
   /** Cards per tier in tier order, the unranked last; worked out on read for lists published before it was kept. */
   tierCounts?: number[];
   /** A house list's texts in the readers' languages (src/editorial.ts). */
@@ -993,6 +1023,9 @@ export const lists = onRequest(
       }
       if (segments[1] === SHARED_CARDS_PATH && segments[0]) {
         return await routeSharedCards(request.method, segments[0], segments.slice(2), request.body, response, identity);
+      }
+      if (segments[1] === NOTES_PATH && segments.length === 2 && segments[0]) {
+        return await routeListNotes(request.method, segments[0], request.body, response, identity);
       }
       if (segments[0] === "classify" && segments.length === 1 && request.method === "POST") {
         return await classifyPublication(response, identity, request.body);
@@ -1837,7 +1870,7 @@ export function movesLists(method: string, segments: readonly string[], verb: st
   if (segments[0] === PUSH_PATH || segments[0] === SEARCH_WAIT_PATH || (segments[0] === ADMIN_PATH && [ADMIN_PUSH_PATH, FEED_TOP_PATH, ADMIN_SEARCH_WAITS_PATH, "marks", "kept-out", "list-stats", "popular", "picture-checks"].includes(segments[1] ?? ""))) return false;
   if ([TOPICS_PATH, EDITORIAL_PATH, SECTIONS_PATH, ADMIN_PATH].includes(segments[0] ?? "")) return true;
   if (segments.length > 0 && [PICTURES_PATH, SEARCH_MISSES_PATH, MODERATORS_PATH, BANS_PATH, "classify"].includes(segments[0]!)) return false;
-  if (segments[1] === RANKINGS_PATH || segments[1] === SHARED_CARDS_PATH || aboutAPerson || verb === "taken") return false;
+  if (segments[1] === RANKINGS_PATH || segments[1] === SHARED_CARDS_PATH || segments[1] === NOTES_PATH || aboutAPerson || verb === "taken") return false;
   return method === "POST" || method === "PUT" || method === "DELETE";
 }
 
@@ -3253,6 +3286,7 @@ async function readReports(response: Response, identity: Identity): Promise<void
         authorUid: shown ? data.authorUid ?? null : null,
         authorPhotoUrl: shown ? data.authorPhotoUrl ?? null : null,
         anonymous: doc.exists ? isAnonymous(data) : unnamed.has(doc.id),
+        noteCards: data.cardNotes?.cards.length ?? 0,
       }];
     }),
   );
@@ -3310,6 +3344,8 @@ async function settleReports(
     batch.delete(db.collection(PUBLISHED).doc(listId));
     // An Update of it waiting for staff goes with it; its copies are in the list's folder.
     batch.delete(db.collection(PENDING_UPDATES).doc(listId));
+    // So do the texts its author showed; one written since is taken below.
+    (await listNotesRefs(listId)).forEach((ref) => batch.delete(ref));
     if (topicId !== null) {
       batch.update(db.collection(TOPICS).doc(topicId), { listCount: FieldValue.increment(-1) });
     }
@@ -3333,6 +3369,7 @@ async function settleReports(
   await batch.commit();
   if (banned !== null) await replaceKeptBans(banned.uid, banned.ban);
   if (takeDown) {
+    await removeListNotes(listId);
     await takeDownPictures(listId, realTakedownPictureTools(discardCopiesOf));
     // The site shows no link to a list taken down, and never will: the cards people added for theirs go.
     await removeSharedCardsWhere("listId", listId, "takedown");
@@ -3422,12 +3459,84 @@ async function readOne(response: Response, identity: Identity, id: string, readi
   response.status(200).json({ ...detailOf(doc.id, data, identity, followed), ...(own ? authorMarks(approved) : {}) });
 }
 
+/** What is wrong with the cards' texts as sent, told in `detail` too. */
+function refuseNotes(response: Response, { reason, detail }: { reason: "invalid" | "too_large"; detail: string }): void {
+  if (reason === "too_large") return refuse(response, { ok: false, reason, detail });
+  response.status(400).json({ error: detail, code: "INVALID", detail });
+}
+
+/** Texts as people get them: the card's place and the words, without what names it on its author's board. */
+const textsFor = (texts: readonly ShownText[]) => texts.map(({ at, text }) => ({ at, text }));
+
+/**
+ * `/lists/{id}/notes` (src/listNotes.ts, 02.01.2027): the texts a list shows on its cards, to whoever may read the
+ * list, and its author's choice of showing them, which takes effect at once and leaves the list itself alone.
+ */
+async function routeListNotes(method: string, id: string, body: unknown, response: Response, identity: Identity): Promise<void> {
+  if (method === "GET") return await readNotesOf(response, identity, id);
+  if (method === "PUT") return await chooseNotes(response, identity, id, body);
+  response.status(405).json({ error: "Use GET or PUT" });
+}
+
+async function readNotesOf(response: Response, identity: Identity, id: string): Promise<void> {
+  // The list and its texts as of one moment: a text closed or a list hidden a moment ago is in neither.
+  const found = await getFirestore().runTransaction(async (transaction) => {
+    const doc = await transaction.get(getFirestore().collection(PUBLISHED).doc(id));
+    if (!doc.exists) return null;
+    const list = doc.data() as StoredList;
+    return { list, notes: list.cardNotes ? await readListNotes(transaction, id) : NO_LIST_NOTES };
+  }, { readOnly: true });
+  const own = found !== null && !identity.isAnonymous && identity.uid === found.list.authorUid;
+  if (found === null || (found.list.underReview === true && !own && !(await isModeratorNow(identity)))) {
+    response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+    return;
+  }
+  const { version, show, hidden, shown, waiting } = found.notes;
+  response.setHeader("Cache-Control", "no-store");
+  response.status(200).json(own ? { version, show, hidden, notes: shown, waiting } : { version, notes: textsFor(shown) });
+}
+
+async function chooseNotes(response: Response, identity: Identity, id: string, body: unknown): Promise<void> {
+  if (identity.isAnonymous) {
+    response.status(403).json({ error: "Sign in first", code: "NOT_SIGNED_IN" });
+    return;
+  }
+  const choice = readChoice(body);
+  if (!choice.ok) return refuseNotes(response, choice);
+  const db = getFirestore();
+  const listRef = db.collection(PUBLISHED).doc(id);
+  const pendingRef = db.collection(PENDING_UPDATES).doc(id);
+  const done = await db.runTransaction(async (transaction) => {
+    const [listDoc, pendingDoc] = await transaction.getAll(listRef, pendingRef);
+    if (!listDoc!.exists) return "gone" as const;
+    if (listDoc!.get("authorUid") !== identity.uid) return "not_yours" as const;
+    const before = await readListNotes(transaction, id);
+    const next = chosen(before, choice.value);
+    if (next === "full") return "full" as const;
+    if (next === "changed") return { changed: true, notes: before };
+    const notes = nextListNotes(before, { ...before, ...next });
+    if (notes.version === before.version) return { changed: false, notes };
+    writeListNotes(transaction, id, identity.uid, before, notes);
+    transaction.update(listRef, { cardNotes: notesOnList(notes) });
+    if (pendingDoc!.exists && notes.waiting !== null) transaction.update(pendingRef, { noteCards: placesOf(notes.waiting) });
+    return { changed: false, notes };
+  });
+  if (done === "gone") return void response.status(404).json({ error: "No such list", code: "NOT_FOUND" });
+  if (done === "not_yours") return void response.status(403).json({ error: "Not yours", code: "NOT_YOURS" });
+  if (done === "full") return void response.status(413).json({ error: "Too many hidden cards", code: "TOO_LARGE" });
+  const { version, show, hidden } = done.notes;
+  response.setHeader("Cache-Control", "no-store");
+  if (done.changed) return void response.status(409).json({ error: "Another device changed what is shown. Look at it again.", code: "NOTES_CHANGED", version, show, hidden });
+  response.status(200).json({ version, show, hidden });
+}
+
 /** A list read whole: its card, its tiers and cards, its revision. */
 function detailOf(id: string, data: StoredList, reader: ListReader | null, followed: ReadonlySet<string> | null) {
   return {
     ...toSummary(id, data, reader, followed),
     tiers: data.tiers,
     items: data.items,
+    ...(data.cardNotes && data.cardNotes.cards.length > 0 ? { notes: { version: data.cardNotes.version, cards: data.cardNotes.cards } } : {}),
     translations: data.translations ?? {},
     ...(data.language ? { language: data.language } : {}),
     picturesFrom: Array.isArray(data.picturesFrom) ? data.picturesFrom : [],
@@ -3554,7 +3663,7 @@ async function publish(
   // What was sent, so the same Update sent again after a lost answer is known (26.11.2026).
   const sentKey = createHash("sha256").update(JSON.stringify(body ?? null)).digest("hex");
   const again = existingId === null ? null : updatedBefore(previous, updateKey, sentKey);
-  if (again !== null && existingId !== null && previous !== null) return updatedAlready(response, existingId, previous, pendingBefore !== null, again);
+  if (again !== null && existingId !== null && previous !== null) return updatedAlready(response, existingId, previous, pendingBefore !== null, again, approved?.cardNotes ? await listNotesNow(existingId) : NO_LIST_NOTES);
 
   const decision = decidePublish({
     body,
@@ -3568,6 +3677,9 @@ async function publish(
     refuse(response, decision);
     return;
   }
+  // The cards' own texts its author names to be shown (src/listNotes.ts); a house list has none.
+  const sentNotes = readSentNotes(byline.speaker === null ? (body as Record<string, unknown>).notes : null, decision.draft.items.length);
+  if (!sentNotes.ok) return refuseNotes(response, sentNotes);
   // Before a ranking is told apart: a ranking goes out with its author's name too.
   if (byline.speaker === null && refusesAnonymity(decision.draft.anonymous, previous)) {
     response.status(400).json({ error: "Lists are published with their author's name now", code: "ANONYMOUS_GONE" });
@@ -3658,6 +3770,11 @@ async function publish(
   if (decision.draft.coverImageUrl !== null) decision.draft.coverImageUrl = moved.get(decision.draft.coverImageUrl) ?? decision.draft.coverImageUrl;
   decision.draft.coverImageUrls = decision.draft.coverImageUrls.map((url) => moved.get(url) ?? url);
 
+  // The texts this would show over those people see now: what the check is asked about. Settled again as it is written.
+  const notesBefore = existingId !== null && (approved?.cardNotes !== undefined || sentNotes.value !== null) ? await listNotesNow(existingId) : NO_LIST_NOTES;
+  const { texts: notesAsked, hidden: hiddenAsked } = settleListNotes({ before: notesBefore, sent: sentNotes.value, isNew: existingId === null, previousItems: [], nextItems: [] });
+  if (hiddenAsked.length > MAX_HIDDEN) return refuseNotes(response, { reason: "too_large", detail: "Too many hidden cards" });
+
   // What this Update is to the list its author sees (14.12.2026, Danylo: one press, no false "changed elsewhere"):
   // the same by meaning is answered "unchanged" and writes nothing, whatever the client knew; otherwise it is
   // written only over the version it was edited from, and an author who did not know that version, or edited an
@@ -3685,8 +3802,8 @@ async function publish(
     sentForCompare = sent;
     // The author's own photographs compared by their copies are the same only while the copy is of the version in their folder.
     const used = new Map([...ownCopiesNow].filter(([id]) => decision.draft.items.some((item) => item.pictureId === id && item.imageUrl === null) || (decision.draft.coverPictureId === id && decision.draft.coverImageUrl === null)));
-    if (sameByMeaning(sent, previous, moved) && (used.size === 0 || await ownCopiesCurrent(identity.uid, used))) {
-      return unchangedUpdate(response, existingId, approved, previous, pendingBefore !== null);
+    if (sameListNotes(notesBefore, sentNotes.value, notesAsked) && sameByMeaning(sent, previous, moved) && (used.size === 0 || await ownCopiesCurrent(identity.uid, used))) {
+      return unchangedUpdate(response, existingId, approved, previous, pendingBefore !== null, notesBefore);
     }
     if (baseRevision === null) return listDiffers(response, "baseUnknown", existingId, previous, approved, identity);
     if (staleForAuthor(baseRevision, previous, refusedBefore)) return listDiffers(response, "conflict", existingId, previous, approved, identity);
@@ -3706,6 +3823,9 @@ async function publish(
     ? realModeration(words).catch(() => null)
     : Promise.resolve(null);
   const concernLater: Promise<WordingConcern> = wordingLater.then((wording) => (wording === null ? "none" : decideWordingConcern(wording)));
+  // Texts new to the list are asked about apart, so its names are judged as before.
+  const textsAsked = textsToAsk(notesBefore, sentNotes.value, notesAsked);
+  const textsLater: Promise<TextsWhy | null> = checkTexts(identity.uid, textsAsked);
   const previousImages = (previous?.items ?? []).map((item) => {
     const url = (item as { imageUrl?: unknown } | null)?.imageUrl;
     return typeof url === "string" ? url : null;
@@ -3987,9 +4107,9 @@ async function publish(
     const unread = holdPossible ? [...shownNames].filter((name) => !approvedShown.has(name) && !lookedNow.has(name)) : [];
     const marked = await edgesMarkedIn(folder, unread);
     const edgesShown = [...newEdges, ...carried, ...marked].filter((edge) => shownNames.has(edge.name));
-    const wording = holdPossible ? await wordingWithin(wordingLater) : null;
-    const holdThis = holdPossible && holdsUpdate({ on: true, staff: await staffLater, house: false, approved: approved!, wording, edgeNames: edgesShown.map((edge) => edge.name) });
-    const why = whyOf(wording, edgesShown);
+    const [wording, textsWhy] = holdPossible ? await Promise.all([wordingWithin(wordingLater), textsLater]) : [null, null];
+    const holdThis = holdPossible && holdsUpdate({ on: true, staff: await staffLater, house: false, approved: approved!, wording, edgeNames: edgesShown.map((edge) => edge.name), texts: textsWhy });
+    const why = whyOf(wording, edgesShown, textsWhy);
 
     // One transaction, so a new topic's name is reserved with the topic as a
     // moderator's is, and two claims to one name meet in one document. A name
@@ -4002,6 +4122,8 @@ async function publish(
       await collection.doc(existingId).update({ underReview: true });
     }
     let revision = 0;
+    // The cards' own texts as this leaves them, or as the answer given again finds them.
+    let notesAfter = NO_LIST_NOTES;
     // The same Update, written by its first sending: its answer is given again.
     const writtenBefore: { stored: StoredList | null; waiting: boolean; revision: number } = { stored: null, waiting: false, revision: 0 };
     const earlier = await db.runTransaction(async (transaction) => {
@@ -4020,6 +4142,14 @@ async function publish(
       // The Update waiting now, if any: its author's version of the list (src/updateReview.ts).
       const pendingNow = pendingRef === null ? null : readPendingUpdate((await transaction.get(pendingRef)).data());
       const refusedNow = readRefusedMark(current?.updateRefused);
+      const notesNow = existingId && (current?.cardNotes !== undefined || sentNotes.value !== null) ? await readListNotes(transaction, existingId) : NO_LIST_NOTES;
+      notesAfter = notesNow;
+      const settledNotes = settleListNotes({
+        before: notesNow, sent: sentNotes.value, isNew: !existingId, previousItems: (current as StoredList | null)?.items ?? [], nextItems: document.items,
+      });
+      // A card its author let be shown again since was not asked about: it waits for the next Update.
+      const askedOf = new Set(notesAsked.map((one) => one.card));
+      const textsNow = sentNotes.value === null ? settledNotes.texts : settledNotes.texts.filter((one) => askedOf.has(one.card));
       const seenNow = current ? asAuthorSees(current, pendingNow) : current;
       if (existingId && seenNow) {
         const writtenAt = updatedBefore(seenNow, updateKey, sentKey);
@@ -4032,7 +4162,7 @@ async function publish(
         // Written since this request read it: the same as what was sent (two presses of one board) is `unchanged`;
         // otherwise the author is shown it, as when the list was older to begin with.
         if (baseRevision === null || staleForAuthor(baseRevision, seenNow, refusedNow)) {
-          const same = sentForCompare !== null && sameByMeaning(sentForCompare, seenNow, currentAddresses((seenNow as StoredList).items ?? []));
+          const same = sentForCompare !== null && sameListNotes(notesNow, sentNotes.value, textsNow) && sameByMeaning(sentForCompare, seenNow, currentAddresses((seenNow as StoredList).items ?? []));
           return { changed: seenNow as StoredList, approvedNow: current as StoredList, same };
         }
       }
@@ -4055,8 +4185,19 @@ async function publish(
         ? pruneTranslations(current?.translations, translatableStrings(list)).translations
         : null;
       revision = existingId ? nextRevisionAfter(current, pendingNow, refusedNow) : revisionOf(current) + 1;
+      // Held, the texts people see stay, without what its author just hid; the Update's own wait with it.
+      const notesNext = nextListNotes(notesNow, {
+        show: settledNotes.show,
+        hidden: settledNotes.hidden,
+        shown: holdThis ? notesNow.shown : textsNow,
+        waiting: holdThis && notesNow.version > 0 ? textsNow : null,
+        ...(holdThis ? notesNow.unjudged && { unjudged: true } : textsAsked.length > 0 && { unjudged: true }),
+      });
+      const cardNotes = notesOnList(notesNext);
+      notesAfter = notesNext;
       const fields = {
         ...(keptTranslations === null ? document : { ...document, translations: keptTranslations }),
+        ...(cardNotes === undefined ? {} : { cardNotes }),
         collageVersion: collageVersionForWrite(current),
         ...(holdThis ? {} : await selectedByteFields(current, document, saved)),
         revision,
@@ -4081,6 +4222,7 @@ async function publish(
           cleared,
           why,
           edgeNames: edgesShown.map((edge) => edge.name),
+          ...(notesNext.waiting === null ? {} : { noteCards: placesOf(notesNext.waiting) }),
           sawMovedByStaff: current?.movedByStaff ?? null,
           submittedAt: FieldValue.serverTimestamp(),
         };
@@ -4144,9 +4286,11 @@ async function publish(
         const what = existingId ? "list.editorial_edit" : "list.editorial_publish";
         auditInTransaction(transaction, auditEntry(identity.uid, byline.speaker, what, `${PUBLISHED}/${target}`, null, { title: list.title, category: document.category }));
       }
+      writeListNotes(transaction, target, byline.uid, notesNow, notesNext);
       if (pendingWrite !== null && existingId && pendingRef !== null) {
         transaction.set(pendingRef, pendingWrite);
         transaction.set(collection.doc(existingId), {
+          ...(cardNotes === undefined ? {} : { cardNotes }),
           pendingUpdate: { revision, at: FieldValue.serverTimestamp() },
           updateRefused: FieldValue.delete(),
           ...(updateKey !== null ? { updateKeys: updateKeysAfter(current, updateKey, revision, sentKey) } : {}),
@@ -4184,12 +4328,12 @@ async function publish(
       return null;
     }
     if (earlier === UPDATED_ALREADY) {
-      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting, writtenBefore.revision);
+      if (writtenBefore.stored !== null && existingId !== null) updatedAlready(response, existingId, writtenBefore.stored, writtenBefore.waiting, writtenBefore.revision, notesAfter);
       return null;
     }
     if (earlier !== null && typeof earlier === "object" && "changed" in earlier) {
       const { changed, approvedNow, same } = earlier as { changed: StoredList; approvedNow: StoredList; same: boolean };
-      if (existingId !== null && same) unchangedUpdate(response, existingId, approvedNow, changed, pendingNowOf(changed));
+      if (existingId !== null && same) unchangedUpdate(response, existingId, approvedNow, changed, pendingNowOf(changed), notesAfter);
       else if (existingId !== null) listDiffers(response, baseRevision === null ? "baseUnknown" : "conflict", existingId, changed, approvedNow, identity);
       return null;
     }
@@ -4211,12 +4355,12 @@ async function publish(
       answerRepeat(response, earlier);
       return null;
     }
-    return { document, topicId, addresses, revision, holdThis, adoption };
+    return { document, topicId, addresses, revision, holdThis, adoption, notesAfter };
   });
   if (stored === null) return;
   clock.mark("written");
   const { document, topicId, addresses, revision, holdThis } = stored;
-  const dropped = outside.dropped > 0 ? { droppedPictures: outside.dropped } : {};
+  const dropped = { ...(outside.dropped > 0 ? { droppedPictures: outside.dropped } : {}), ...notesInAnswer(stored.notesAfter) };
   if (holdThis && existingId) {
     return await answerHeldUpdate(response, {
       listId: existingId,
@@ -4237,7 +4381,9 @@ async function publish(
   // and all of it is done before the answer: an instance may stop once it has answered.
   const after: Promise<unknown>[] = [
     leftToCopy > 0 ? queuePictureCopies(target, leftToCopy) : Promise.resolve(),
-    concernLater.then((concern) => noteWordingConcern(target, revision, document.title, identity, concern, document.anonymous)),
+    // Texts nobody checked are looked at by staff: with the list when it waits for them anyway, else in the queue.
+    Promise.all([concernLater, textsLater]).then(([concern, texts]) => noteWordingConcern(target, revision, document.title, identity, concern, document.anonymous, waits && texts?.sexual === null ? null : texts))
+      .then((mark) => (textsAsked.length > 0 && mark !== "changed" ? markTextsJudged(target, stored.notesAfter.version) : undefined)),
     held ? noteHeld(target, document.title, identity, document.anonymous, hold.get("listTitle") as string | undefined) : Promise.resolve(),
   ];
   // The site's small copies of the pictures this revision shows and the one before did not, and its new
@@ -4322,9 +4468,9 @@ const LICENSED_SOURCES: ReadonlySet<string> = new Set(["wikimedia", "inaturalist
  * [waiting]: it was held for staff, and still is. [writtenAt]: the revision it wrote; the list's own when only
  * its pictures' addresses moved since, which leaves the content that Update's.
  */
-function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number): void {
+function updatedAlready(response: Response, id: string, stored: StoredList, waiting: boolean, writtenAt: number, notes: ListNotes): void {
   const revision = writtenAt >= contentRevisionOf(stored) ? revisionOf(stored) : writtenAt;
-  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
+  response.status(200).json({ id, topicId: stored.topicId ?? null, underReview: stored.underReview === true, revision, outcome: "updated", ...notesInAnswer(notes), ...(awaitsApproval(stored) ? { awaitingApproval: true } : {}), ...(waiting ? { updateUnderReview: true } : {}) });
 }
 
 /** Whether a list as its author sees it is a waiting Update (`asAuthorSees` over a `pendingUpdate`). */
@@ -4333,13 +4479,14 @@ function pendingNowOf(seen: StoredList): boolean {
 }
 
 /** An Update that says what the list already says ([seen], as its author sees it): nothing was written. */
-function unchangedUpdate(response: Response, id: string, approved: StoredList, seen: StoredList, waiting: boolean): void {
+function unchangedUpdate(response: Response, id: string, approved: StoredList, seen: StoredList, waiting: boolean, notes: ListNotes): void {
   response.status(200).json({
     id,
     topicId: seen.topicId ?? null,
     underReview: approved.underReview === true,
     revision: revisionOf(seen),
     outcome: "unchanged",
+    ...notesInAnswer(notes),
     ...(awaitsApproval(approved) ? { awaitingApproval: true } : {}),
     ...(waiting ? { updateUnderReview: true } : {}),
   });
@@ -4386,7 +4533,7 @@ async function answerHeldUpdate(response: Response, held: {
   revision: number;
   topicId: string | null;
   underReview: boolean;
-  dropped: { droppedPictures?: number };
+  dropped: { droppedPictures?: number } & ReturnType<typeof notesInAnswer>;
   approved: StoredList;
   replaced: PendingUpdate | null;
   shown: (string | null)[];
@@ -5499,10 +5646,14 @@ async function noteWordingConcern(
   judged: number,
   listTitle: string,
   identity: Identity,
-  concern: WordingConcern,
+  names: WordingConcern,
   anonymous: boolean,
-): Promise<void> {
-  if (concern === "none") return;
+  /** What the same check says of the cards' own texts (src/listNotes.ts), or that it could not say. */
+  texts: TextsWhy | null = null,
+): Promise<LateMark | "none"> {
+  const ofTexts = texts?.sexual == null ? "none" : decideWordingConcern({ sexual: texts.sexual, derogatory: 0, profanity: 0 });
+  const concern: WordingConcern = names === "hide" || ofTexts === "hide" ? "hide" : names !== "none" || texts !== null ? "queue" : "none";
+  if (concern === "none") return "none";
 
   // Only on the revision whose words were judged, while it is there (src/lateModeration.ts).
   const outcome = await fileWordingConcernOn(listId, judged, `${listId}_${WATCHER}`, {
@@ -5514,11 +5665,12 @@ async function noteWordingConcern(
     reporterUid: WATCHER,
     // Its own "hide" is the only thing it takes out of the feed.
     weighs: false,
-    reason: "sexual",
-    note: null,
+    reason: names === "none" && ofTexts === "none" ? "other" : "sexual",
+    note: ofTexts !== "none" ? "Card texts" : texts !== null ? "Card texts were not checked" : null,
     createdAt: FieldValue.serverTimestamp(),
   }, concern === "hide");
   if (outcome === "filed" || outcome === "hidden") noteCommunityReview("wording", listId);
+  return outcome;
 }
 
 /**
@@ -7200,6 +7352,7 @@ async function readHeldUpdate(response: Response, identity: Identity, listId: st
   }
   const approved = listDoc!.data() as StoredList;
   const { collageUrl: _collage, ...after } = detailOf(listId, asAuthorSees(approved, pending), identity, null);
+  const notes = approved.cardNotes ? await listNotesNow(listId) : NO_LIST_NOTES;
   response.setHeader("Cache-Control", "no-store");
   response.status(200).json({
     id: listId,
@@ -7208,6 +7361,7 @@ async function readHeldUpdate(response: Response, identity: Identity, listId: st
     why: pending.why,
     before: detailOf(listId, approved, identity, null),
     after,
+    notes: { before: textsFor(notes.shown), after: textsForStaff(notes) },
     publishedBy: publishedByFor(approved, role === "owner"),
   });
 }
@@ -7248,6 +7402,7 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
     if (pending === null) return { kind: "none" };
     if (looked !== null && looked !== pending.revision) return { kind: "changed", revision: pending.revision };
     const current = listDoc!.data() as StoredList;
+    const notes = current.cardNotes ? await readListNotes(transaction, listId) : NO_LIST_NOTES;
     // The place the Update asks for, unless staff decided it away meanwhile: then the list stays where it is.
     const askedTopic = typeof pending.list.topicId === "string" && pending.list.topicId !== current.topicId ? pending.list.topicId : null;
     const askedSection = typeof pending.list.proposedSection === "string" && pending.list.proposedSection !== current.proposedSection ? pending.list.proposedSection : null;
@@ -7266,6 +7421,11 @@ async function approveUpdate(response: Response, identity: Identity, listId: str
     topics.forEach((topic, at) => {
       if (topic.exists) transaction.update(topic.ref, { listCount: FieldValue.increment(moves[at]![1]) });
     });
+    // Its texts go out with it: those its author has not closed since (they left the waiting ones at once).
+    const notesNext = nextListNotes(notes, { show: notes.show, hidden: notes.hidden, shown: notes.waiting ?? [], waiting: null });
+    writeListNotes(transaction, listId, current.authorUid, notes, notesNext);
+    const cardNotes = notesOnList(notesNext);
+    if (cardNotes !== undefined) write.cardNotes = cardNotes;
     mergePublished(transaction, listRef, write);
     transaction.delete(pendingRef);
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_approve", `${PUBLISHED}/${listId}`, { revision: revisionOf(current) }, { revision: write.revision as number }));
@@ -7327,8 +7487,11 @@ async function refuseUpdate(response: Response, identity: Identity, listId: stri
     if (pending === null) return { kind: "none" };
     if (looked !== null && looked !== pending.revision) return { kind: "changed", revision: pending.revision };
     const current = listDoc!.data() as StoredList;
+    const notes = current.cardNotes ? await readListNotes(transaction, listId) : NO_LIST_NOTES;
+    const notesNext = nextListNotes(notes, { ...notes, waiting: null });
+    writeListNotes(transaction, listId, current.authorUid, notes, notesNext);
     transaction.delete(pendingRef);
-    transaction.set(listRef, { pendingUpdate: FieldValue.delete(), updateRefused: { reason, at: Date.now(), revision: pending.revision } }, { merge: true });
+    transaction.set(listRef, { ...(current.cardNotes ? { cardNotes: notesOnList(notesNext) } : {}), pendingUpdate: FieldValue.delete(), updateRefused: { reason, at: Date.now(), revision: pending.revision } }, { merge: true });
     auditInTransaction(transaction, auditEntry(identity.uid, role, "list.update_refuse", `${PUBLISHED}/${listId}`, { revision: pending.revision }, { reason }));
     return { kind: "done", current, pending, revision: revisionOf(current) };
   });
@@ -7361,6 +7524,7 @@ async function readApprovals(response: Response, identity: Identity): Promise<vo
         publishedAt: publishedAtMs(doc),
         underReview: data.underReview === true,
         publishedBy: publishedByFor(data, role === "owner"),
+        noteCards: data.cardNotes?.cards.length ?? 0,
         // The words of an adult topic the server found, a hint for «Approve, not for the home page» (17.12.2026).
         hint: adultHintOf(hintTextsOf(data)),
         offHome: data.offHome === true,

@@ -33,6 +33,7 @@ function world(failOnce: (keyof UnpublishingTools)[] = []) {
     discardPictures: () => step("discardPictures", () => void files.clear()),
     notePurge: (purge) => step("notePurge", () => void notes.push(purge)),
     discardRankingsOf: () => step("discardRankingsOf", () => void rankings.clear()),
+    discardNotes: () => step("discardNotes", () => undefined),
   };
   return { files, rankings, notes, tools };
 }
@@ -40,7 +41,7 @@ function world(failOnce: (keyof UnpublishingTools)[] = []) {
 const record = () => fakes.db.get(`${UNPUBLISHINGS}/L`);
 
 describe("unpublishResumesAfterMetadataCommit", () => {
-  for (const failing of ["publishedFilesOf", "discardPictures", "notePurge", "discardRankingsOf"] as const) {
+  for (const failing of ["publishedFilesOf", "discardPictures", "notePurge", "discardRankingsOf", "discardNotes"] as const) {
     it(`finishes every step when ${failing} failed the first time`, async () => {
       // The batch removed the list and wrote this; then the instance went on.
       fakes.db.seed(`${UNPUBLISHINGS}/L`, unpublishingRecord("L", "me", NOW));

@@ -40,6 +40,8 @@ export function guestReadable(method: string, segments: readonly string[], query
   if (segments.length === 1) return first === "sections" || first === "topics" || LIST_ID.test(first);
   if (segments.length === 2 && first === "sections") return isSectionId(second) && !RESERVED_SECTION_IDS.includes(second);
   if (segments.length === 2 && first === "topics") return isTopicId(second) && !TOPIC_WORDS.has(second);
+  // The texts a list's author shows on its cards (src/listNotes.ts, 02.01.2027).
+  if (segments.length === 2 && second === "notes") return LIST_ID.test(first);
   // A list's rankings, and an author's follower count on their page (Web, 28.11.2026).
   if (segments.length === 2 && second === "rankings") return LIST_ID.test(first);
   if (segments.length === 2 && first === "follow") return isUid(second);

@@ -76,14 +76,17 @@ export const ENOUGH_TO_JUDGE = 20;
  */
 export type ReadWords = (text: string) => Promise<WordingVerdict | null>;
 
+let client: Promise<import("@google-cloud/language").LanguageServiceClient> | undefined;
+
 export async function realModeration(text: string): Promise<WordingVerdict | null> {
   if (isDemoEmulator()) return text.includes(E2E_WORTH_A_LOOK) ? E2E_WORDS_WORTH_A_LOOK : CALM_WORDS;
   try {
     // Imported here rather than at the top: a cold start that never publishes
     // anything should not pay to load the client.
-    const { LanguageServiceClient } = await import("@google-cloud/language");
-    const client = new LanguageServiceClient();
-    const [response] = await client.moderateText({
+    // One client for all: a list's own texts ask several questions at once (src/listNotes.ts).
+    client ??= import("@google-cloud/language").then(({ LanguageServiceClient }) => new LanguageServiceClient());
+    client.catch(() => (client = undefined));
+    const [response] = await (await client).moderateText({
       document: { content: text, type: "PLAIN_TEXT" },
     });
 
