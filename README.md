@@ -38,7 +38,7 @@ Cloud Functions on Node 22 in TypeScript, Firestore, Storage and App Check, in `
 | | Repository | Where it runs |
 |---|---|---|
 | **Server** | this one | behind both apps |
-| **Android app** | [TierYourLife](https://github.com/kellygracelab-dotcom/TierYourLife): Kotlin, Jetpack Compose | Google Play, in closed testing |
+| **Android app** | [TierYourLife](https://github.com/kellygracelab-dotcom/TierYourLife): Kotlin, Jetpack Compose | [Google Play](https://play.google.com/store/apps/details?id=com.artiuillab.tieryourlife) |
 | **Website** | [tieryourlife-web](https://github.com/kellygracelab-dotcom/tieryourlife-web): React, TypeScript | [tieryourlife.com](https://tieryourlife.com) |
 
 ## License
