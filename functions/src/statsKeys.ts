@@ -283,8 +283,11 @@ export function tallyOf(facts: RequestFacts): Tally {
 
 // ---------------------------------------------------------------- client batches (stage 2)
 
-/** The steps of a newcomer's first days, each sent once per install. */
-export const STEPS = ["first_launch", "open_list", "first_board", "first_card", "full_list", "first_game", "shared", "signed_in", "published"] as const;
+/**
+ * The steps of a newcomer's first days, each sent once per install. `first_note` (02.01.2027): the first own
+ * text on a card, only that it was written.
+ */
+export const STEPS = ["first_launch", "open_list", "first_board", "first_card", "full_list", "first_game", "shared", "signed_in", "published", "first_note"] as const;
 export type Step = (typeof STEPS)[number];
 
 /**

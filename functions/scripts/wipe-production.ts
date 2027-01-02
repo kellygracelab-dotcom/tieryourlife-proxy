@@ -74,7 +74,7 @@ interface CollectionRule {
 /** Every root collection the proxy and the website's `web` function write. */
 export const COLLECTIONS: Readonly<Record<string, CollectionRule>> = {
   publishedLists: { verdict: "DELETE", what: "published lists" },
-  accounts: { verdict: "DELETE", what: "credits per account, with accounts/*/boards (boards, their trash and games)" },
+  accounts: { verdict: "DELETE", what: "credits per account, with accounts/*/boards (boards, their trash, games and card texts)" },
   rankings: { verdict: "DELETE", what: "app rankings {listId}_{uid} and the website's /r/ codes" },
   rankQuota: { verdict: "DELETE", what: "the website's per-account ranking write marks" },
   rankUsage: { verdict: "DELETE", what: "the website's daily ranking counter" },

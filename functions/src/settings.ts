@@ -41,8 +41,17 @@ export interface ColourSetting extends ColourChoice {
   updatedAt: number;
 }
 
+/** Whether a card with the person's own text shows a folded corner on their boards (02.01.2027); nothing chosen is shown. */
+export interface NoteCornerSetting {
+  shown: boolean;
+  /** When it was chosen, the device's clock in ms, as the colour's. */
+  changedAt: number;
+  updatedAt: number;
+}
+
 export interface AppearanceDocument {
   colour?: ColourSetting;
+  noteCorner?: NoteCornerSetting;
   /** The uploaded face photo's slot (`facePhoto.ts`); null once removed. */
   photo?: PhotoSlot | null;
 }
@@ -64,15 +73,25 @@ export function readColourBody(body: unknown, nowMs: number): ColourBody {
   return { ok: true, choice: { name: name as ColourName, hue }, changedAt };
 }
 
+export function readNoteCornerBody(body: unknown, nowMs: number): { ok: true; shown: boolean; changedAt: number } | { ok: false; detail: string } {
+  if (!isRecord(body)) return { ok: false, detail: "body" };
+  if (typeof body.shown !== "boolean") return { ok: false, detail: "shown" };
+  const changedAt = changedAtOf(body.changedAt, nowMs);
+  return changedAt === null ? { ok: false, detail: "changedAt" } : { ok: true, shown: body.shown, changedAt };
+}
+
 /** A later change lands; an equal one too, so a device repeating its write gets the same answer. */
-export const colourLands = (stored: ColourSetting | null | undefined, changedAt: number): boolean =>
+export const colourLands = (stored: { changedAt: number } | null | undefined, changedAt: number): boolean =>
   !stored || changedAt >= stored.changedAt;
 
-export function settingsWire(stored: AppearanceDocument | null): { colour: ColourSetting | null; photo: PhotoSlot | null } {
+const noteCornerWire = (stored: NoteCornerSetting): NoteCornerSetting => ({ shown: stored.shown, changedAt: stored.changedAt, updatedAt: stored.updatedAt });
+
+export function settingsWire(stored: AppearanceDocument | null): { colour: ColourSetting | null; photo: PhotoSlot | null; noteCorner: NoteCornerSetting | null } {
   const colour = stored?.colour;
   return {
     colour: colour ? { name: colour.name, hue: colour.hue ?? null, changedAt: colour.changedAt, updatedAt: colour.updatedAt } : null,
     photo: readPhotoSlot(stored?.photo ?? null),
+    noteCorner: stored?.noteCorner ? noteCornerWire(stored.noteCorner) : null,
   };
 }
 
@@ -100,6 +119,10 @@ export async function settingsRoute(
   if (segments.length === 2 && segments[1] === "rules") {
     if (request.method !== "PUT") return void response.status(405).json({ error: "Use PUT" });
     return await acceptRules(response, identity, request.body);
+  }
+  if (segments.length === 2 && segments[1] === "note-corner") {
+    if (request.method !== "PUT") return void response.status(405).json({ error: "Use PUT" });
+    return await writeNoteCorner(response, identity, request.body);
   }
   if (segments.length !== 2 || segments[1] !== "colour") return void response.status(404).json({ error: "No such setting", code: "NOT_FOUND" });
   if (request.method !== "PUT") return void response.status(405).json({ error: "Use PUT" });
@@ -140,6 +163,24 @@ async function writeColour(response: Response, identity: Identity, body: unknown
   const now = Date.now();
   const read = readColourBody(body, now);
   if (!read.ok) return void response.status(400).json({ error: "That is not a colour", code: "INVALID", detail: read.detail });
+  await writeLater(response, identity, "colour", { ...read.choice, changedAt: read.changedAt }, now);
+}
+
+async function writeNoteCorner(response: Response, identity: Identity, body: unknown): Promise<void> {
+  const now = Date.now();
+  const read = readNoteCornerBody(body, now);
+  if (!read.ok) return void response.status(400).json({ error: "Shown or not?", code: "INVALID", detail: read.detail });
+  await writeLater(response, identity, "noteCorner", { shown: read.shown, changedAt: read.changedAt }, now);
+}
+
+/** One setting of the appearance document written, where the later change wins; answered with what is kept. */
+async function writeLater<K extends "colour" | "noteCorner">(
+  response: Response,
+  identity: Identity,
+  field: K,
+  choice: Omit<NonNullable<AppearanceDocument[K]>, "updatedAt"> & { changedAt: number },
+  now: number,
+): Promise<void> {
   const db = getFirestore();
   const ref = appearanceOf(identity.uid);
   const answer = await db.runTransaction(async (transaction): Promise<{ status: number; body: object }> => {
@@ -147,11 +188,11 @@ async function writeColour(response: Response, identity: Identity, body: unknown
       return { status: 401, body: { error: "This account was deleted", code: "ACCOUNT_ERASED" } };
     }
     const existing = await transaction.get(ref);
-    const stored = existing.exists ? ((existing.data() as AppearanceDocument).colour ?? null) : null;
-    if (!colourLands(stored, read.changedAt)) return { status: 200, body: { ...settingsWire({ colour: stored! }).colour!, landed: false } };
-    const colour: ColourSetting = { ...read.choice, changedAt: read.changedAt, updatedAt: nextVersion(stored?.updatedAt ?? null, now) };
-    transaction.set(ref, { colour }, { merge: true });
-    return { status: 200, body: { ...colour, landed: true } };
+    const stored = (existing.exists ? (existing.data() as AppearanceDocument)[field] : undefined) ?? null;
+    if (!colourLands(stored, choice.changedAt)) return { status: 200, body: { ...settingsWire({ [field]: stored })[field]!, landed: false } };
+    const written = { ...choice, updatedAt: nextVersion(stored?.updatedAt ?? null, now) };
+    transaction.set(ref, { [field]: written }, { merge: true });
+    return { status: 200, body: { ...written, landed: true } };
   });
   response.status(answer.status).json(answer.body);
 }

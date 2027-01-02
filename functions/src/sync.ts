@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { MAX_CREDIT_LENGTH } from "./pictureCredit";
 import { originAfterWrite, sourceIndexAfterWrite, type OriginMetadata } from "./boardOrigin";
 import { FOCUS_RANGE, readFocus, type CoverFocus } from "./coverFocus";
+import type { CardNotes } from "./cardNotes";
 export { MAX_CREDIT_LENGTH } from "./pictureCredit";
 
 export const MAX_BOARD_BYTES = 700_000;
@@ -80,6 +81,11 @@ export interface StoredItem {
   attribution?: PictureAttribution;
   /** Which part of the card's picture shows (`coverFocus.ts`); absent for the default. */
   pictureFocus?: CoverFocus;
+  /**
+   * What the card is in a catalogue ("tmdb:movie:603"), as the search it was added from named it (02.01.2027):
+   * the card's own, where `attribution` is its picture's. Outside the fingerprint and never published.
+   */
+  catalogueId?: string;
 }
 
 export interface StoredBoard extends OriginMetadata {
@@ -403,7 +409,13 @@ export function playAfterWrite(source: Record<string, unknown>, previous: Play |
 }
 
 /** A legacy writer's hash omits retained state. Make the full content visible to upgraded clients. */
-export function preservedPlayFingerprint(source: Record<string, unknown>, board: StoredBoard, play: Play | null): string | null {
+export function preservedPlayFingerprint(
+  source: Record<string, unknown>,
+  board: StoredBoard,
+  play: Play | null,
+  /** The cards' texts after this write, and whether the writer left any of them out (`cardNotes.ts`). */
+  { notes, retained: retainedNotes }: { notes: CardNotes; retained: boolean } = { notes: new Map(), retained: false },
+): string | null {
   const preservedGame = !Object.hasOwn(source, "play") && play !== null && outlivesOmission(play);
   const metadata = ["origin", "takenFrom", "rankingChoice", "coverFocus"] as const;
   const sent = (source.items as Record<string, unknown>[] | undefined) ?? [];
@@ -412,10 +424,11 @@ export function preservedPlayFingerprint(source: Record<string, unknown>, board:
   const retainedMetadata = metadata.some((key) => JSON.stringify(source[key] ?? null) !== JSON.stringify(board[key] ?? null)) ||
     board.items.some((item) => item.sourceIndex !== undefined && sentItems.get(item.uid) !== item.sourceIndex) ||
     board.items.some((item) => item.pictureFocus !== undefined && sentFocus.get(item.uid) !== JSON.stringify(item.pictureFocus));
-  if (!preservedGame && !retainedMetadata) return board.fingerprint;
+  if (!preservedGame && !retainedMetadata && !retainedNotes) return board.fingerprint;
   // The star is no part of what the board shows: never in a fingerprint (23.11.2026).
   const { fingerprint: _opaque, play: _sent, favouritedAt: _star, favouriteChangedAt: _starChanged, ...content } = board;
-  return `${preservedGame ? "game-v1" : "state-v1"}:${createHash("sha256").update(JSON.stringify({ ...content, play })).digest("hex")}`;
+  const texts = [...notes].map(([id, note]) => [id, note.text]).sort(([a], [b]) => (a < b ? -1 : 1));
+  return `${preservedGame ? "game-v1" : "state-v1"}:${createHash("sha256").update(JSON.stringify({ ...content, play, ...(texts.length === 0 ? {} : { texts }) })).digest("hex")}`;
 }
 
 export type StoreRejection =
@@ -498,6 +511,8 @@ export interface StoreInput {
   storedPictureFocus?: ReadonlyMap<string, CoverFocus>;
   storedOrigin?: OriginMetadata;
   storedSourceIndexes?: ReadonlyMap<string, number>;
+  /** Each stored card's `catalogueId`, with the title it was kept under, by the card's uid. */
+  storedCatalogueIds?: ReadonlyMap<string, { id: string; title: string }>;
   /** The star already kept for this board, if any. */
   storedFavourite?: Favourite | null;
   /** What this board knew of its published list: kept while a write leaves it out and names the same list. */
@@ -594,6 +609,18 @@ export function settlePictureFocus(
   return sent === undefined ? stored : sent;
 }
 
+const CATALOGUE_ID = /^[a-z]{2,20}(:[a-z]{2,20})?:[A-Za-z0-9_-]{1,60}$/;
+
+/**
+ * What the card is in a catalogue: as sent, none for null, and for a writer that leaves the field out the
+ * stored one while the card is still called the same. Only a help for later, so one that is no such id is
+ * dropped rather than keeping the board from syncing.
+ */
+export function settleCatalogueId(item: Record<string, unknown>, title: string, stored: { id: string; title: string } | undefined): string | null {
+  if (item.catalogueId === undefined) return stored !== undefined && stored.title === title ? stored.id : null;
+  return typeof item.catalogueId === "string" && CATALOGUE_ID.test(item.catalogueId) ? item.catalogueId : null;
+}
+
 export function decideStore({
   body,
   isAnonymous,
@@ -604,6 +631,7 @@ export function decideStore({
   storedPictureFocus = new Map(),
   storedOrigin = {},
   storedSourceIndexes = new Map(),
+  storedCatalogueIds = new Map(),
   storedFavourite = null,
   storedPublication = { publishedId: null },
 }: StoreInput): StoreDecision {
@@ -704,6 +732,7 @@ export function decideStore({
     if (sourceIndex === "invalid") return { ok: false, reason: "invalid", detail: "Invalid sourceIndex" };
     const pictureFocus = settlePictureFocus(item, itemPictureId !== null || itemImageUrl !== null, storedPictureFocus.get(itemUid) ?? null);
     if (pictureFocus === "invalid") return { ok: false, reason: "invalid", detail: `items[].pictureFocus: ${FOCUS_RANGE}` };
+    const catalogueId = settleCatalogueId(item, itemTitle ?? "", storedCatalogueIds.get(itemUid));
     items.push({
       uid: itemUid,
       pictureId: itemPictureId,
@@ -717,6 +746,7 @@ export function decideStore({
       ...(sourceIndex === null ? {} : { sourceIndex }),
       ...(attribution ? { attribution } : {}),
       ...(pictureFocus === null ? {} : { pictureFocus }),
+      ...(catalogueId === null ? {} : { catalogueId }),
     });
   }
   const trashed = items.filter((item) => item.deletedAt !== null).length;

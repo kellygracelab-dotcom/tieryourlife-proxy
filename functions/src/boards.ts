@@ -8,6 +8,7 @@ import { watchRequest } from "./stats";
 import { STARTED_PATH, startedRoute } from "./started";
 import { SETTINGS_PATH, settingsRoute } from "./settings";
 import { originState } from "./boardOrigin";
+import { deleteNotes, NO_NOTES, readStoredNotes, sameTexts, settleNotes, writeNotes, type CardNotes, type NotesMark } from "./cardNotes";
 import { copiesOnBoard, copiesShown, copyToShared, fitsWithCopies, withBoardCopies } from "./boardPictures";
 import { catalogueCopyTools } from "./cataloguePictures";
 import { realOutsideTools } from "./outsidePictures";
@@ -54,6 +55,8 @@ interface BoardDocument extends Partial<Omit<StoredBoard, "play">> {
   play?: StoredPlay;
   /** Only a large game's storage changes; the public/private API shape does not. */
   separatePlay?: true;
+  /** The cards' own texts, always apart from the board (`cardNotes.ts`); absent when no card has one. */
+  separateNotes?: NotesMark;
   /** Bumped by this file on every accepted write. Never sent by a device. */
   revision: number;
   updatedAt?: Timestamp;
@@ -121,7 +124,7 @@ function favouriteOf(data: Partial<Pick<StoredBoard, "favouritedAt" | "favourite
 }
 
 /** The board as a device receives it. A game a month old or more is left out, as if there were none. */
-export function toFullBoard(id: string, data: BoardDocument, nowMs: number = Date.now()) {
+export function toFullBoard(id: string, data: BoardDocument, nowMs: number = Date.now(), notes: CardNotes = NO_NOTES) {
   const play = livePlay(playFromDocument(data.play), nowMs);
   return {
     uid: id,
@@ -143,7 +146,10 @@ export function toFullBoard(id: string, data: BoardDocument, nowMs: number = Dat
     ...(typeof data.topicId === "string" ? { topicId: data.topicId } : {}),
     deletedAt: data.deletedAt ?? null,
     tiers: data.tiers ?? [],
-    items: data.items ?? [],
+    items: (data.items ?? []).map((item) => {
+      const note = notes.get(item.uid);
+      return note === undefined ? item : { ...item, note };
+    }),
     ...(data.anonymous === true ? { anonymous: true } : {}),
     ...(data.coverPictureId ? { coverPictureId: data.coverPictureId } : {}),
     ...(play === null ? {} : { play }),
@@ -317,7 +323,7 @@ async function readIndex(response: Response, identity: Identity, after: string |
   });
 }
 
-async function readOne(response: Response, identity: Identity, id: string): Promise<void> {
+export async function readOne(response: Response, identity: Identity, id: string): Promise<void> {
   const board = await fullBoard(boardsOf(identity.uid).doc(id));
   if (board === null) {
     return void response.status(404).json({ error: "No such board", code: "NOT_FOUND" });
@@ -326,13 +332,14 @@ async function readOne(response: Response, identity: Identity, id: string): Prom
   response.status(200).json(board);
 }
 
-/** Read board and auxiliary game in one consistent snapshot, never quietly lose the game. */
+/** Read board, auxiliary game and card texts in one consistent snapshot, never quietly lose either. */
 async function fullBoard(ref: FirebaseFirestore.DocumentReference) {
   return getFirestore().runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) return null;
     const data = snapshot.data() as BoardDocument;
-    return toFullBoard(snapshot.id, { ...data, play: await storedGame(transaction, ref, data) });
+    const [play, { notes }] = await Promise.all([storedGame(transaction, ref, data), readStoredNotes(transaction, ref, data.separateNotes)]);
+    return toFullBoard(snapshot.id, { ...data, play }, Date.now(), notes);
   });
 }
 
@@ -398,11 +405,13 @@ export async function write(
     const live = stored !== null && stored.deleted !== true;
     const kept = identity.isAnonymous || live ? 0 : (await transaction.get(boardsOf(identity.uid).where("deleted", "==", false).count())).data().count;
     const previous = stored ? await storedGame(transaction, ref, stored) : undefined;
+    const texts = await readStoredNotes(transaction, ref, stored?.separateNotes);
     const decision = decideStore({ body, nowMs: now, storedCoverPictureId: stored?.coverPictureId ?? null,
       storedCoverFocus: stored?.coverFocus ?? null,
       storedPictureFocus: new Map((stored?.items ?? []).filter((item) => item.pictureFocus !== undefined).map((item) => [item.uid, item.pictureFocus!])),
       storedOrigin: { ...(stored?.origin ? { origin: stored.origin } : {}), ...(stored?.takenFrom ? { takenFrom: stored.takenFrom } : {}), ...(stored?.rankingChoice ? { rankingChoice: stored.rankingChoice } : {}) },
       storedSourceIndexes: new Map((stored?.items ?? []).filter((item) => item.sourceIndex !== undefined).map((item) => [item.uid, item.sourceIndex!])),
+      storedCatalogueIds: new Map((stored?.items ?? []).filter((item) => item.catalogueId !== undefined).map((item) => [item.uid, { id: item.catalogueId!, title: item.title }])),
       storedFavourite: favouriteOf(stored),
       storedPublication: {
         publishedId: stored?.publishedId ?? null,
@@ -411,6 +420,8 @@ export async function write(
       },
       isAnonymous: identity.isAnonymous, boardsAlreadyKept: kept });
     if (!decision.ok) return { rejection: decision };
+    const settled = settleNotes(source.items, texts.notes, now);
+    if (!settled.ok) return { rejection: settled };
     // Catalogue pictures shown from our shared copies, when the board still fits; revision and fingerprint stay the device's.
     // A legacy writer's state is fingerprinted as sent: whether this write's copies come out as the last one's (the
     // switch, the window, the allowance of forty) must not turn its retry into a conflict (15.11.2026).
@@ -424,16 +435,18 @@ export async function write(
     const before = livePlay(playFromDocument(previous), now);
     const play = playAfterWrite(source, before);
     const changedGame = JSON.stringify(before) !== JSON.stringify(play);
-    const fingerprint = preservedPlayFingerprint(source, sent, play);
+    const fingerprint = preservedPlayFingerprint(source, sent, play, settled);
     const changedMetadata = originState(stored) !== originState(decision.board);
     // The star is outside the fingerprint, so a new star from a device behind is a conflict to merge, never "already".
     const changedFavourite = JSON.stringify(favouriteOf(stored)) !== JSON.stringify(favouriteOf(decision.board));
+    // A text the sender's fingerprint does not speak of is never answered "already" and lost.
+    const changedTexts = !sameTexts(texts.notes, settled.notes);
     const verdict = decideWrite(stored ? { revision: stored.revision, fingerprint: stored.fingerprint ?? null } : null,
-      source.basedOn, changedGame || changedMetadata || changedFavourite ? null : fingerprint);
+      source.basedOn, changedGame || changedMetadata || changedFavourite || changedTexts ? null : fingerprint);
     if (verdict === "already") return { status: 200, body: { uid: id, revision: stored!.revision } };
     if (verdict === "conflict") return { status: 409, body: {
       error: "That board moved on somewhere else", code: "CONFLICT",
-      board: toFullBoard(id, { ...stored!, play: previous }),
+      board: toFullBoard(id, { ...stored!, play: previous }, now, texts.notes),
     } };
     const revision = (stored?.revision ?? 0) + 1;
     const { play: _sentPlay, ...board } = decision.board;
@@ -442,7 +455,9 @@ export async function write(
     if (game !== null && Buffer.byteLength(JSON.stringify(game), "utf8") > MAX_BOARD_BYTES) {
       return { rejection: { reason: "too_large", detail: "The game is too heavy to keep" } };
     }
+    const mark = writeNotes(transaction, ref, { parts: texts.parts, mark: stored?.separateNotes }, settled.notes, revision);
     transaction.set(ref, { ...board, fingerprint,
+      ...(mark === undefined ? {} : { separateNotes: mark }),
       ...(game === null ? {} : separate ? { separatePlay: true } : { play: game }),
       revision, deviceName: cleanDeviceName(source.deviceName), deleted: false, updatedAt: FieldValue.serverTimestamp() });
     const gameRef = ref.parent.parent!.collection("plays").doc(id);
@@ -458,7 +473,7 @@ export async function write(
  * A marker rather than nothing: otherwise the other phone still has the board
  * and the next sync puts it back.
  */
-async function forget(response: Response, identity: Identity, id: string, removal: BoardRemoval): Promise<void> {
+export async function forget(response: Response, identity: Identity, id: string, removal: BoardRemoval): Promise<void> {
   if (identity.isAnonymous) {
     return void response.status(403).json({ error: "Sign in to keep your boards", code: "NOT_SIGNED_IN" });
   }
@@ -473,6 +488,7 @@ async function forget(response: Response, identity: Identity, id: string, remova
       return false;
     }
     const stored = existing.data() as BoardDocument;
+    deleteNotes(transaction, ref, stored.separateNotes);
     transaction.set(ref, {
       revision: (stored.revision ?? 0) + 1,
       deviceName: stored.deviceName ?? null,
