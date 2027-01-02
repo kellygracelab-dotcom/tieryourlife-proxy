@@ -46,6 +46,11 @@ export interface ListNotes {
   shown: readonly ShownText[];
   /** Null while no Update with texts waits. */
   waiting: readonly ShownText[] | null;
+  /**
+   * What the words' check says of the shown texts is not filed yet: it may come after the list is written. An
+   * Update meanwhile asks about all of them again, for the first answer finds the list changed and is dropped.
+   */
+  unjudged?: true;
 }
 
 export const NO_LIST_NOTES: ListNotes = { version: 0, show: null, hidden: [], shown: [], waiting: null };
@@ -181,8 +186,9 @@ export function sameListNotes(before: ListNotes, sent: SentNotes | null, texts: 
 }
 
 /**
- * Where each card of a list is in its next version: first by title and picture, then by either when only one
- * card left on both sides has it. A card that cannot be told is not in the answer.
+ * Where each card of a list is in its next version: first by title and picture, twins in their order while there
+ * are as many of them, then by either when only one card left on both sides has it. A card that cannot be told is
+ * not in the answer: of two twins one is gone, and nobody knows which.
  */
 export function sameCards(previous: readonly unknown[], next: readonly unknown[]): Map<number, number> {
   const titleOf = (raw: unknown) => {
@@ -199,7 +205,7 @@ export function sameCards(previous: readonly unknown[], next: readonly unknown[]
   const [before, after] = [keysOf(previous), keysOf(next)];
   const found = new Map<number, number>();
   const taken = new Set<number>();
-  const pair = (keyOf: (one: { title: string | null; picture: string | null }) => string | null, onlyOne: boolean) => {
+  const pair = (keyOf: (one: { title: string | null; picture: string | null }) => string | null, twins: boolean) => {
     const group = (items: typeof before, used: { has(at: number): boolean }) => {
       const places = new Map<string, number[]>();
       items.forEach((item, at) => {
@@ -211,16 +217,16 @@ export function sameCards(previous: readonly unknown[], next: readonly unknown[]
     const there = group(after, taken);
     for (const [key, from] of group(before, found)) {
       const to = there.get(key) ?? [];
-      if (onlyOne && (from.length !== 1 || to.length !== 1)) continue;
-      from.slice(0, to.length).forEach((at, nth) => {
+      if (from.length !== to.length || (!twins && from.length > 1)) continue;
+      from.forEach((at, nth) => {
         found.set(at, to[nth]!);
         taken.add(to[nth]!);
       });
     }
   };
-  pair((one) => JSON.stringify([one.title, one.picture]), false);
-  pair((one) => one.title, true);
-  pair((one) => one.picture, true);
+  pair((one) => (one.title === null && one.picture === null ? null : JSON.stringify([one.title, one.picture])), true);
+  pair((one) => one.title, false);
+  pair((one) => one.picture, false);
   return found;
 }
 
@@ -269,7 +275,7 @@ export async function readListNotes(transaction: Transaction, listId: string): P
   const waits = doc.get("waits") === true;
   const show: unknown = doc.get("show");
   const [shown, waiting] = await Promise.all([textsOf("s", countOf(doc.get("shownParts"))), textsOf("w", countOf(doc.get("waitingParts")))]);
-  return { version, show: typeof show === "boolean" ? show : null, hidden: hidden as string[], shown, waiting: waits ? waiting : null };
+  return { version, show: typeof show === "boolean" ? show : null, hidden: hidden as string[], shown, waiting: waits ? waiting : null, ...(doc.get("unjudged") === true ? { unjudged: true as const } : {}) };
 }
 
 /** The same outside a transaction that writes: one consistent reading. */
@@ -282,7 +288,7 @@ export function nextListNotes(before: ListNotes, next: Omit<ListNotes, "version"
   const may = open(next);
   const settled = { show: next.show, hidden: next.hidden, shown: next.shown.filter(may), waiting: next.waiting?.filter(may) ?? null };
   const { version, ...was } = before;
-  return JSON.stringify(settled) === JSON.stringify({ show: was.show, hidden: was.hidden, shown: was.shown, waiting: was.waiting }) ? before : { ...settled, version: version + 1 };
+  return JSON.stringify(settled) === JSON.stringify({ show: was.show, hidden: was.hidden, shown: was.shown, waiting: was.waiting }) ? before : { ...settled, version: version + 1, ...(next.unjudged ? { unjudged: true } : {}) };
 }
 
 /** What the list carries of them; undefined while nothing was ever chosen. */
@@ -323,17 +329,36 @@ export function writeListNotes(transaction: Transaction, listId: string, authorU
     shownParts: put("s", before.shown, next.shown),
     waitingParts: put("w", before.waiting ?? [], next.waiting ?? []),
     waits: next.waiting !== null,
+    unjudged: next.unjudged === true,
   });
+}
+
+/** The check's word on the texts of [version] is filed, or there was nothing to file. */
+export async function markTextsJudged(listId: string, version: number): Promise<void> {
+  await getFirestore().runTransaction(async (transaction) => {
+    const doc = await transaction.get(choiceRef(listId));
+    if (doc.exists && doc.get("version") === version && doc.get("unjudged") === true) transaction.update(choiceRef(listId), { unjudged: false });
+  });
+}
+
+/** The texts a write has to ask about: those not shown already, and all it would show while those are unjudged. */
+export function textsToAsk(before: ListNotes, sent: SentNotes | null, texts: readonly ShownText[]): string[] {
+  const judged = new Set(before.unjudged ? [] : before.shown.map((one) => one.text));
+  return (sent === null ? before.shown : texts).map((one) => one.text).filter((text) => !judged.has(text));
 }
 
 /** Everything kept of a list's texts, gone: the list was withdrawn or taken down. */
 export async function removeListNotes(listId: string): Promise<void> {
-  const db = getFirestore();
-  const docs = await db.collection(LIST_NOTES).where("listId", "==", listId).select().get();
-  if (docs.empty) return;
-  const batch = db.batch();
-  docs.docs.forEach((doc) => batch.delete(doc.ref));
+  const refs = await listNotesRefs(listId);
+  if (refs.length === 0) return;
+  const batch = getFirestore().batch();
+  refs.forEach((ref) => batch.delete(ref));
   await batch.commit();
+}
+
+/** Every document kept of a list's texts: the choice and a few parts. */
+export async function listNotesRefs(listId: string): Promise<DocumentReference[]> {
+  return (await getFirestore().collection(LIST_NOTES).where("listId", "==", listId).select().get()).docs.map((doc) => doc.ref);
 }
 
 /**

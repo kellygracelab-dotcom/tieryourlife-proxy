@@ -317,7 +317,7 @@ import { routeLinkPicture, routeLinkQuota } from "./pictureLinks";
 import { manualCredits } from "./manualAttribution";
 import { contentRevisionOf, contentWritten, keptContentRevision, nextRevision, readBaseRevision, readUpdateKey, revisionOf, updatedBefore, updateKeysAfter } from "./listRevision";
 import { sameByMeaning } from "./sameList";
-import { fileWordingConcernOn, hideAfterReports } from "./lateModeration";
+import { fileWordingConcernOn, hideAfterReports, type LateMark } from "./lateModeration";
 import { fileSubjectReport, readSubjectQueue, readTarget, settleSubjectReports } from "./subjectReports";
 import {
   approvalWrite,
@@ -342,6 +342,8 @@ import {
   checkTexts,
   chosen,
   listNotesNow,
+  listNotesRefs,
+  markTextsJudged,
   MAX_HIDDEN,
   nextListNotes,
   NO_LIST_NOTES,
@@ -355,6 +357,7 @@ import {
   sameListNotes,
   settleListNotes,
   textsForStaff,
+  textsToAsk,
   writeListNotes,
   type ListNotes,
   type NotesOnList,
@@ -3341,6 +3344,8 @@ async function settleReports(
     batch.delete(db.collection(PUBLISHED).doc(listId));
     // An Update of it waiting for staff goes with it; its copies are in the list's folder.
     batch.delete(db.collection(PENDING_UPDATES).doc(listId));
+    // So do the texts its author showed; one written since is taken below.
+    (await listNotesRefs(listId)).forEach((ref) => batch.delete(ref));
     if (topicId !== null) {
       batch.update(db.collection(TOPICS).doc(topicId), { listCount: FieldValue.increment(-1) });
     }
@@ -3819,8 +3824,8 @@ async function publish(
     : Promise.resolve(null);
   const concernLater: Promise<WordingConcern> = wordingLater.then((wording) => (wording === null ? "none" : decideWordingConcern(wording)));
   // Texts new to the list are asked about apart, so its names are judged as before.
-  const shownNow = new Set(notesBefore.shown.map((one) => one.text));
-  const textsLater: Promise<TextsWhy | null> = sentNotes.value === null ? Promise.resolve(null) : checkTexts(identity.uid, notesAsked.map((one) => one.text).filter((text) => !shownNow.has(text)));
+  const textsAsked = textsToAsk(notesBefore, sentNotes.value, notesAsked);
+  const textsLater: Promise<TextsWhy | null> = checkTexts(identity.uid, textsAsked);
   const previousImages = (previous?.items ?? []).map((item) => {
     const url = (item as { imageUrl?: unknown } | null)?.imageUrl;
     return typeof url === "string" ? url : null;
@@ -4186,6 +4191,7 @@ async function publish(
         hidden: settledNotes.hidden,
         shown: holdThis ? notesNow.shown : textsNow,
         waiting: holdThis && notesNow.version > 0 ? textsNow : null,
+        ...(holdThis ? notesNow.unjudged && { unjudged: true } : textsAsked.length > 0 && { unjudged: true }),
       });
       const cardNotes = notesOnList(notesNext);
       notesAfter = notesNext;
@@ -4376,7 +4382,8 @@ async function publish(
   const after: Promise<unknown>[] = [
     leftToCopy > 0 ? queuePictureCopies(target, leftToCopy) : Promise.resolve(),
     // Texts nobody checked are looked at by staff: with the list when it waits for them anyway, else in the queue.
-    Promise.all([concernLater, textsLater]).then(([concern, texts]) => noteWordingConcern(target, revision, document.title, identity, concern, document.anonymous, waits && texts?.sexual === null ? null : texts)),
+    Promise.all([concernLater, textsLater]).then(([concern, texts]) => noteWordingConcern(target, revision, document.title, identity, concern, document.anonymous, waits && texts?.sexual === null ? null : texts))
+      .then((mark) => (textsAsked.length > 0 && mark !== "changed" ? markTextsJudged(target, stored.notesAfter.version) : undefined)),
     held ? noteHeld(target, document.title, identity, document.anonymous, hold.get("listTitle") as string | undefined) : Promise.resolve(),
   ];
   // The site's small copies of the pictures this revision shows and the one before did not, and its new
@@ -5643,10 +5650,10 @@ async function noteWordingConcern(
   anonymous: boolean,
   /** What the same check says of the cards' own texts (src/listNotes.ts), or that it could not say. */
   texts: TextsWhy | null = null,
-): Promise<void> {
+): Promise<LateMark | "none"> {
   const ofTexts = texts?.sexual == null ? "none" : decideWordingConcern({ sexual: texts.sexual, derogatory: 0, profanity: 0 });
   const concern: WordingConcern = names === "hide" || ofTexts === "hide" ? "hide" : names !== "none" || texts !== null ? "queue" : "none";
-  if (concern === "none") return;
+  if (concern === "none") return "none";
 
   // Only on the revision whose words were judged, while it is there (src/lateModeration.ts).
   const outcome = await fileWordingConcernOn(listId, judged, `${listId}_${WATCHER}`, {
@@ -5663,6 +5670,7 @@ async function noteWordingConcern(
     createdAt: FieldValue.serverTimestamp(),
   }, concern === "hide");
   if (outcome === "filed" || outcome === "hidden") noteCommunityReview("wording", listId);
+  return outcome;
 }
 
 /**

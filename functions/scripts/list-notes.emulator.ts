@@ -83,7 +83,7 @@ describe("the card texts a published list shows, under the demo emulators", () =
       "fresh": await call(guest, "GET", "/lists?fresh=1"),
       "the author's page": await call(guest, "GET", `/lists?author=${authorUid}`),
       "search by title": await call(guest, "GET", `/lists?q=${encodeURIComponent(`Shown texts ${mark}`)}`),
-      "search by the text": await call(guest, "GET", `/lists?q=${encodeURIComponent(secret)}`),
+      "search by the text": await call(guest, "GET", `/lists?q=${encodeURIComponent(secret.slice(0, 20))}`),
       "my lists": await call(author, "GET", "/lists/mine"),
       "a person's ranking": await call(reader, "PUT", `/lists/${id}/rankings/mine`, rows),
       "the list's rankings": await call(guest, "GET", `/lists/${id}/rankings`),

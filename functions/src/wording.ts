@@ -85,6 +85,7 @@ export async function realModeration(text: string): Promise<WordingVerdict | nul
     // anything should not pay to load the client.
     // One client for all: a list's own texts ask several questions at once (src/listNotes.ts).
     client ??= import("@google-cloud/language").then(({ LanguageServiceClient }) => new LanguageServiceClient());
+    client.catch(() => (client = undefined));
     const [response] = await (await client).moderateText({
       document: { content: text, type: "PLAIN_TEXT" },
     });

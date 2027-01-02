@@ -8,6 +8,7 @@ import {
   chosen,
   LIST_NOTES,
   listNotesNow,
+  markTextsJudged,
   MAX_HIDDEN,
   nextListNotes,
   NO_LIST_NOTES,
@@ -22,6 +23,7 @@ import {
   sameListNotes,
   settleListNotes,
   textsForStaff,
+  textsToAsk,
   UNITS_PER_DAY,
   UNITS_PER_MONTH,
   unitsOf,
@@ -106,6 +108,8 @@ describe("an Update of a client from before shown texts", () => {
     assert.deepEqual(at([card("", one), card("", two)], [card("", two)]), [[1, 0]], "photographs without names");
     assert.deepEqual(at([card("Dune", one)], [card("Dune", two), card("Dune", null)]), [], "two it could be");
     assert.deepEqual(at([card("Dune"), card("Dune")], [card("Dune"), card("Dune")]), [[0, 0], [1, 1]]);
+    assert.deepEqual(at([card("Dune"), card("Alien"), card("Dune")], [card("Alien"), card("Dune")]), [[1, 0]], "one of two twins is gone");
+    assert.deepEqual(at([card(""), card("Alien")], [card("Alien"), card("")]), [[1, 0]], "nothing to tell it by");
     assert.deepEqual(at([card("Dune", one)], [card("Alien", two)]), []);
   });
 
@@ -236,6 +240,21 @@ describe("where they are kept", () => {
     await assert.rejects(listNotesNow("L"), (error: Error) => !error.message.includes("SECRET"));
     await fakes.db.doc("listNotes/L~s0").delete();
     await assert.rejects(listNotesNow("L"));
+  });
+
+  it("are asked about again until the check's word on them is filed", async () => {
+    const first = await write({ show: true, hidden: [], shown: [text(0, "a")], waiting: null, unjudged: true });
+    assert.equal(first.unjudged, true);
+    assert.deepEqual(await listNotesNow("L"), first);
+    assert.deepEqual(textsToAsk(first, sent([]), [text(0, "a"), text(1, "b")]), ["words of a", "words of b"]);
+    assert.deepEqual(textsToAsk(first, null, []), ["words of a"], "an old client's Update too");
+    await markTextsJudged("L", first.version + 1);
+    assert.equal((await listNotesNow("L")).unjudged, true, "the word on another version");
+    await markTextsJudged("L", first.version);
+    const judged = await listNotesNow("L");
+    assert.equal(judged.unjudged, undefined);
+    assert.deepEqual(textsToAsk(judged, sent([]), [text(0, "a"), text(1, "b")]), ["words of b"]);
+    assert.deepEqual(textsToAsk(judged, null, []), []);
   });
 
   it("go with their list, and only with theirs", async () => {

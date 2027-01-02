@@ -32,11 +32,14 @@ export async function fileWordingConcernOn(
 ): Promise<LateMark> {
   const db = getFirestore();
   const listRef = db.collection(PUBLISHED).doc(listId);
+  const reportRef = db.collection("reports").doc(reportId);
   const outcome = await db.runTransaction(async (transaction) => {
     const list = await transaction.get(listRef);
     if (!list.exists) return "gone" as const;
     if (revisionOf(list.data()) !== judged) return "changed" as const;
-    transaction.set(db.collection("reports").doc(reportId), report);
+    // A note of an earlier revision still standing in the queue is kept when this one has none to put in its place.
+    const earlier: unknown = (await transaction.get(reportRef)).get("note");
+    transaction.set(reportRef, typeof earlier === "string" && report.note === null ? { ...report, note: earlier } : report);
     if (!hide) return "filed" as const;
     if (list.get("underReview") !== true) transaction.update(listRef, { underReview: true });
     return "hidden" as const;
